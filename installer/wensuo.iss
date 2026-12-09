@@ -1,6 +1,6 @@
 ﻿; 文索 Windows 安装程序（Inno Setup 6）。由 GitHub Actions 调用：
 ;   ISCC /DAppVer=1.0.0 installer\wensuo.iss
-; 安装界面语言：同目录有 ChineseSimplified.isl 时用中文，否则用英文。
+; 安装界面语言：中文（ChineseSimplified.isl 来自 Inno Setup 官方仓库）。
 
 #ifndef AppVer
   #define AppVer "0.0.0"
