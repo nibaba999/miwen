@@ -1,0 +1,51 @@
+# 隐私说明 / Privacy Policy
+
+**简体中文** · [English](#english)
+
+觅文（MiWen）是在你电脑上运行的文件搜索工具。它没有服务器，不收集使用数据，不做统计分析，也没有账号。
+
+## 默认完全在本机
+- 建索引、读文件里的文字、图片和扫描件的文字识别（OCR）、搜索，全部在你的电脑上完成。
+- 索引数据只保存在你的电脑上（位置见“使用说明”）。
+- 原始文件只读不改，也永远不会被上传。
+
+## 只有这两种情况会联网
+
+### 1. AI 功能（默认关闭，需要你自己开启）
+只有你在“设置 → AI 模型”里填写了某家模型服务的地址和 Key，并且主动使用 AI 功能（AI 找、AI 整理、AI 提取信息）时，觅文才会把相关文件的**文字**发给**你指定的那家服务**。
+- 只发送文字，不发送文件本身或图片。
+- 发送前会自动隐藏身份证号、手机号、银行卡号、邮箱和座机号。
+- 姓名不会被隐藏，因为要靠姓名判断是谁的文件。
+- 这些文字如何处理，受你所选服务商的隐私政策约束。
+
+### 2. 检查新版本（可以关闭）
+觅文每天最多访问一次 GitHub（`api.github.com`），读取觅文最新发布的版本号。你点“下载并安装”时，再从 GitHub 下载安装包。
+- 这个请求不包含任何文件、搜索内容或个人信息。和访问任何网站一样，GitHub 会看到你的网络地址（IP）。
+- 关闭方法：设置 → 常规 → 关掉“自动检查新版本”。关掉后，只有你手动点“检查更新”时才会联网。
+- GitHub 的隐私政策：https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
+
+## AI 助手接入（默认关闭）
+打开“设置 → AI 助手”后，你电脑上的 AI 助手程序（例如 Claude Code）可以只读地查询觅文的索引。查询在本机进行，返回前同样会隐藏敏感号码，每次查询都有记录。AI 助手读到的内容会发给它自己所用的大模型，这一部分由该 AI 助手的隐私政策约束。
+
+## 卸载
+- Windows：在“设置 → 应用”里卸载觅文。
+- Mac：把“应用程序”里的觅文移到废纸篓。
+- 卸载不会删除索引数据。如果要一并删除，删掉数据文件夹即可（位置见“使用说明”）。
+
+---
+
+<a id="english"></a>
+## English
+
+MiWen is a file search tool that runs on your own computer. It has no server, collects no usage data, has no analytics and no accounts.
+
+**Local by default.** Indexing, text extraction, OCR of images and scanned pages, and searching all happen on your computer. The index stays on your computer. Your original files are only read, never modified, and never uploaded.
+
+**MiWen connects to the network in only two cases:**
+
+1. **AI features (off by default).** Only after you add an AI provider in Settings → AI models, and only when you actively use an AI feature, MiWen sends the **text** of the relevant files to **the provider you chose**. It sends text only, never files or images. ID card numbers, phone numbers, bank card numbers, email addresses and landline numbers are masked before sending; names are not. The provider's own privacy policy applies to that text.
+2. **Update check (can be turned off).** At most once a day, MiWen asks GitHub (`api.github.com`) for the latest release version, and downloads the installer from GitHub only when you click "Download and install". No files, search terms or personal information are sent; as with any website, GitHub sees your IP address. Turn it off in Settings → General → "Check for new versions automatically"; MiWen then connects only when you click "Check for updates". [GitHub's privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
+
+**AI assistant integration (off by default).** When enabled, AI assistant programs on your computer (such as Claude Code) can run read-only queries against the local index. Sensitive numbers are masked and every query is logged. What the assistant reads is sent to the model it uses, under that assistant's own privacy policy.
+
+**Uninstall.** Windows: Settings → Apps → MiWen. Mac: move MiWen from Applications to the Trash. The index data is kept; delete the data folder to remove it too.

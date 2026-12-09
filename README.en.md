@@ -112,7 +112,9 @@ Measured on an M2 laptop with 33,000 documents (130 MB of text):
 
 - **Never modifies**: read-only. Your original files are never moved, renamed, edited or deleted.
 - **Never uploads**: indexing, OCR and search all run locally. Your files and images **never** leave your computer.
-- **Never overshares**: it goes online only when you use an AI feature, and then it sends text only, with ID numbers, phone numbers, bank cards and emails masked first.
+- **Never overshares**: file text is sent only when you use an AI feature, to the provider you chose, with ID numbers, phone numbers, bank cards and emails masked first. Apart from that, MiWen only asks GitHub for the latest version at most once a day (no personal data; can be turned off in Settings).
+
+Full details: **[Privacy policy](PRIVACY.md#english)**.
 
 ## ⬇️ Download
 
