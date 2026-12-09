@@ -85,9 +85,18 @@ jobs:
           $ver = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } else { "0.0.0-dev" }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           $zh = "${env:ProgramFiles(x86)}\Inno Setup 6\Languages\ChineseSimplified.isl"
-          # 安装界面用中文：Inno Setup 6.5 起自带中文语言文件，版本太旧就先升级
-          if (-not (Test-Path $zh)) { choco upgrade innosetup -y --no-progress }
-          if (Test-Path $zh) { Copy-Item $zh installer/ } else { Write-Host "没有中文语言文件，安装界面用英文" }
+          # 安装界面用中文：用 Inno Setup 自带的中文语言文件；没有就从 Inno Setup 官方仓库取同版本的
+          if (Test-Path $zh) { Copy-Item $zh installer/ } else {
+            $v = (Get-Item $iscc).VersionInfo.ProductVersion -replace '[^\d.].*$',''   # 例如 6.7.1，取同版本的语言文件
+            try {
+              Invoke-WebRequest -UseBasicParsing -OutFile installer/ChineseSimplified.isl `
+                https://raw.githubusercontent.com/jrsoftware/issrc/is-$($v.Replace('.','_'))/Files/Languages/Unofficial/ChineseSimplified.isl
+            } catch { Write-Host "没拿到中文语言文件，安装界面用英文" }
+          }
+          if (Test-Path installer/ChineseSimplified.isl) {   # 统一存成带 BOM 的 UTF-8，确保中文不乱码
+            $f = (Resolve-Path installer/ChineseSimplified.isl).Path
+            [IO.File]::WriteAllText($f, [IO.File]::ReadAllText($f, [Text.Encoding]::UTF8), (New-Object Text.UTF8Encoding $true))
+          }
           & $iscc "/DAppVer=$ver" installer/wensuo.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Move-Item out/WenSuo-Windows-Setup.exe "${{ matrix.asset }}"
