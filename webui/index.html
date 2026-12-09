@@ -16,26 +16,25 @@
     </div>
     <nav class="nav" id="nav">
       <a data-page="search"><svg class="i"><use href="#i-search"/></svg>搜索</a>
-      <a data-page="ai"><svg class="i"><use href="#i-spark"/></svg>AI 找文件</a>
       <a data-page="basket"><svg class="i"><use href="#i-basket"/></svg>材料篮<span class="badge blue" id="nb-basket" hidden>0</span></a>
-      <a data-page="organize"><svg class="i"><use href="#i-layers"/></svg>整理中心<span class="badge orange" id="nb-review" hidden>0</span></a>
+      <a data-page="organize"><svg class="i"><use href="#i-layers"/></svg>复核与整理<span class="badge orange" id="nb-review" hidden>0</span></a>
       <div class="sep"></div>
-      <a data-page="folders"><svg class="i"><use href="#i-folder"/></svg>索引文件夹</a>
+      <a data-page="index"><svg class="i"><use href="#i-folder"/></svg>索引</a>
       <a data-page="settings"><svg class="i"><use href="#i-gear"/></svg>设置</a>
     </nav>
     <div class="grow"></div>
-    <div class="status-card" id="status-card"></div>
+    <div class="status-card" id="status-card" title=""></div>
   </aside>
   <main class="main">
     <section class="page" id="page-search"></section>
-    <section class="page" id="page-ai"></section>
     <section class="page" id="page-basket"></section>
     <section class="page" id="page-organize"></section>
-    <section class="page" id="page-folders"></section>
+    <section class="page" id="page-index"></section>
     <section class="page" id="page-settings"></section>
   </main>
 </div>
 <div class="toasts" id="toasts"></div>
+<div class="status-pop" id="status-pop" hidden></div>
 
 <!-- 图标（线条风格） -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">

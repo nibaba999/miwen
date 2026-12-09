@@ -111,9 +111,46 @@ class Indexer:
         self.on_progress = on_progress or (lambda msg, done, total: None)
         self.extra_skip = tuple(extra_skip)
         self._stop = threading.Event()
+        self._ilock = threading.Lock()
+        self._current = {}                      # 正在读取的文件 → 开始时间（多个线程同时读）
+        self._recent = []                       # 最近读完的文件（新的在前）
+        self._errors = []                       # 本次读取失败的文件
+        self._t0 = time.time()
+        self._phase = "scan"
+        self._phase_t0 = self._t0
+        self._counts = {"scanned": 0, "done": 0, "total": 0, "root": ""}
+        self.stats = {"new": 0, "updated": 0, "removed": 0, "errors": 0, "unchanged": 0}
 
     def stop(self):
         self._stop.set()
+
+    def _set_phase(self, phase):
+        self._phase, self._phase_t0 = phase, time.time()
+
+    def info(self):
+        """给界面的详细进度：阶段、数量、正在读取的文件、最近读完的文件、出错的文件、预计剩余时间。"""
+        now = time.time()
+        with self._ilock:
+            cur = sorted(self._current.items(), key=lambda kv: kv[1])
+            recent = list(self._recent)
+            errors = list(self._errors)
+        c = self._counts
+        rate = eta = None
+        if self._phase == "read" and c["done"]:
+            el = now - self._phase_t0
+            rate = c["done"] / el if el > 0 else None
+            if rate and c["done"] >= 5 and el >= 5:
+                eta = (c["total"] - c["done"]) / rate
+        return {
+            "phase": self._phase, "elapsed": round(now - self._t0, 1),
+            "scanned": c["scanned"], "done": c["done"], "total": c["total"], "root": c["root"],
+            "rate": round(rate, 2) if rate else None, "eta": round(eta) if eta is not None else None,
+            "stats": dict(self.stats), "stopping": self._stop.is_set(),
+            "current": [{"path": p, "name": os.path.basename(p), "secs": round(now - t, 1),
+                         "ocr": os.path.splitext(p)[1].lower() in (extractors.IMAGE_EXT | extractors.PDF_EXT)}
+                        for p, t in cur],
+            "recent": recent, "errors": errors,
+        }
 
     def filters(self):
         return Filters(self.settings, self.extra_skip)
@@ -156,12 +193,33 @@ class Indexer:
         s = self.settings
         if f.no_ocr(p):
             s = dict(s, ocr_enabled=False)
+        with self._ilock:
+            self._current[p] = time.time()
         try:
             if st.st_size > float(s.get("max_file_mb", 200)) * 1024 * 1024:
                 return extractors.Result("", "name", note="文件过大，只索引文件名")
             return extractors.extract(p, s)
         except Exception as e:  # 单个文件出错不影响整体
             return e
+
+    METHOD_NAMES = {"text": "读取文字", "ocr": "OCR 识别", "mixed": "文字 + OCR", "name": "只索引名称", "error": "读取失败"}
+
+    def _note_done(self, p, res, t_start):
+        """记录一个文件读完（给进度窗口看）。"""
+        if isinstance(res, Exception):
+            method, n, note = "error", 0, str(res)[:120] or type(res).__name__
+        else:
+            method, n, note = res.method, len(res.text or ""), res.note or ""
+        item = {"name": os.path.basename(p), "path": p, "method": method,
+                "how": self.METHOD_NAMES.get(method, method), "chars": n, "note": note,
+                "secs": round(time.time() - t_start, 1) if t_start else None, "time": time.strftime("%H:%M:%S")}
+        with self._ilock:
+            self._current.pop(p, None)
+            self._recent.insert(0, item)
+            del self._recent[30:]
+            if method == "error":
+                self._errors.insert(0, item)
+                del self._errors[50:]
 
     def _store(self, p, st, old, res, stats):
         """把读取结果写进索引（只在一个线程里调用）。"""
@@ -195,7 +253,8 @@ class Indexer:
         self._stop.clear()
         s = self.settings
         f = self.filters()
-        stats = {"new": 0, "updated": 0, "removed": 0, "errors": 0, "unchanged": 0}
+        stats = self.stats
+        self._set_phase("scan")
         roots = [os.path.normpath(r) for r in s.get("roots", []) if os.path.isdir(r)]
         known = self.db.state_map()
         # 读取程序升级过 → 以前读取失败的文件重试一次（之后失败的不再每次重试）
@@ -204,9 +263,11 @@ class Indexer:
         content_todo, seen = [], set()
         n_scanned, last = 0, time.time()
         for root in roots:
+            self._counts["root"] = root
             for p, is_dir, st in self._walk(root, f):
                 seen.add(p)
                 n_scanned += 1
+                self._counts["scanned"] = n_scanned
                 old = known.get(p)
                 size = None if is_dir else st.st_size
                 readable = not is_dir and f.read_content(p)
@@ -253,6 +314,8 @@ class Indexer:
         # 读取内容：先普通文档（快），后图片 / PDF（需要 OCR，慢）
         content_todo.sort(key=lambda t: os.path.splitext(t[0])[1].lower() in
                           (extractors.IMAGE_EXT | extractors.PDF_EXT))
+        self._counts["total"] = len(content_todo)
+        self._set_phase("read")
         self._read_all(content_todo, f, stats)
         self.db.commit()
         stats["stopped"] = self._stop.is_set()
@@ -267,6 +330,7 @@ class Indexer:
             self.db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             info = self.db.size_info()
             if info["free"] > max(8 << 20, info["bytes"] // 4):
+                self._set_phase("tidy")
                 self.on_progress("正在压缩整理索引…", 0, 0)
                 self.db.compact()
         except Exception:
@@ -296,9 +360,14 @@ class Indexer:
                 finished, _ = wait(running, timeout=1, return_when=FIRST_COMPLETED)
                 for fut in finished:
                     p, st, old = running.pop(fut)
-                    self._store(p, st, old, fut.result(), stats)
+                    res = fut.result()
+                    with self._ilock:
+                        t_start = self._current.get(p)
+                    self._note_done(p, res, t_start)
+                    self._store(p, st, old, res, stats)
                     stats["updated" if old else "new"] += 1
                     done += 1
+                    self._counts["done"] = done
                     submit_next()
                     self.on_progress("正在读取内容：" + os.path.basename(p) + _eta(done, total, t0), done, total)
                 if time.time() - last_commit > 2:
@@ -308,6 +377,9 @@ class Indexer:
                     for fut in list(running):
                         if fut.cancel():
                             running.pop(fut)
+                    with self._ilock:
+                        self._current = {p: t for p, t in self._current.items()
+                                         if any(it[0] == p for it in running.values())}
         extractors.OCR_THREADS = 0
 
     # ---------- 实时监控：只处理变化的路径 ----------

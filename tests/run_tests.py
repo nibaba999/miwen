@@ -74,6 +74,11 @@ def fake_reply(system, user):
         if "王" in user:
             return {"must": ["王"], "any": ["职称", "高级工程师", "任职资格", "聘书"]}
         return {"must": ["不存在的人"], "any": ["考核", "年终"]}
+    if "文件信息提取助手" in system:
+        import re
+        files = re.findall(r"\[(\d+)\] 文件名：(.*)", user)
+        return {"answer": "读了 %d 个文件" % len(files), "columns": ["人员", "证书"],
+                "rows": [{"i": int(i), "values": ["王芳" if "王芳" in user else "", n]} for i, n in files] + [{"i": 99, "values": ["越界"]}]}
     if "文件查找助手" in system:
         res = []
         for line in user.splitlines():
@@ -299,6 +304,7 @@ def main():
     content_tests(tmp)
     storage_tests(tmp)
     agent_tests(tmp)
+    background_tests(tmp)
 
     section("5. 输出（复制文件 + Excel 清单 + 压缩包）")
     rows_all = d.get_many(d.all_ids("ext:jpg;png;pdf"))
@@ -489,6 +495,61 @@ def multi_model_tests(tmp, url, P_DS):
     bp = {r["provider"]: r for r in u.by_provider("month")}
     check("按模型汇总本月用量", "q1" in bp and bp["q1"]["n"] == 2 and "cl" in bp, list(bp))
     ai.set_usage_path(os.path.join(tmp, "usage.db"))
+
+
+def background_tests(tmp):
+    """关闭窗口 = 藏到后台；再次打开文索 = 叫出已经在运行的那个。"""
+    import background
+    section("4g. 后台运行 + 只开一个文索")
+    bd = os.path.join(tmp, "bg_data")
+    a, b2 = background.SingleInstance(bd), background.SingleInstance(bd)
+    check("第一个文索拿到锁", a.acquire())
+    check("第二个文索发现已有一个在运行", not b2.acquire())
+    shown = []
+    a.watch(lambda: shown.append(1))
+    b2.ask_other_to_show()
+    t0 = time.time()
+    while not shown and time.time() - t0 < 5:
+        time.sleep(0.1)
+    check("第二个文索让第一个显示窗口", shown == [1] and not os.path.exists(a.req_path))
+
+    class Win:
+        def __init__(self):
+            self.calls = []
+
+        def hide(self):
+            self.calls.append("hide")
+
+        def show(self):
+            self.calls.append("show")
+
+        def restore(self):
+            self.calls.append("restore")
+
+        def destroy(self):
+            self.calls.append("destroy")
+
+    class B:
+        settings = {"run_in_background": True, "bg_hint_shown": True}
+
+        def index_now(self, **kw):
+            pass
+    w, fb = Win(), B()
+    bg = background.Background(w, fb)
+    supported = background.Background.supported()
+    r = bg.on_closing()
+    if supported:
+        check("关闭窗口时藏到后台（不退出）", r is False and w.calls == ["hide"] and bg.hidden, w.calls)
+        bg.show()
+        check("从后台叫回窗口", "show" in w.calls and not bg.hidden)
+    else:
+        check("没有托盘的系统上照常关闭", r is True)
+    fb.settings["run_in_background"] = False
+    check("设置里关掉后台运行时照常关闭", bg.on_closing() is True)
+    fb.settings["run_in_background"] = True
+    bg.quit()
+    check("退出时真正关闭", bg.on_closing() is True and "destroy" in w.calls)
+    check("默认开启后台运行", config.DEFAULTS["run_in_background"] is True)
 
 
 def agent_tests(tmp):
@@ -1040,7 +1101,7 @@ def gui_tests(tmp, fx, url):
     check("界面：网页用到的接口都在白名单内", used <= backend.Bridge.ALLOWED, used - backend.Bridge.ALLOWED)
     check("界面：白名单接口都在后台实现", all(callable(getattr(b, n, None)) for n in backend.Bridge.ALLOWED))
     check("界面：拒绝白名单以外的调用", "error" in api("_save_basket") and "error" in api("__init__"))
-    for page in ("pageSearch", "pageAI", "pageBasket", "pageOrganize", "pageFolders", "pageSettings"):
+    for page in ("pageSearch", "aiFind", "aiExtract", "pageBasket", "pageOrganize", "pageIndex", "pageSettings", "jobInfoHtml"):
         check("界面：包含模块 %s" % page, ("function %s" % page) in js)
 
     # ---- 启动 ----
@@ -1104,6 +1165,55 @@ def gui_tests(tmp, fx, url):
     r = api("ai_find", {"q": "另一个需求"})
     check("界面：严格条件无结果时自动放宽", r.get("fuzzy") and len(r["rows"]) >= 1, r.get("must"))
     check("界面：空描述提示", "error" in api("ai_find", {"q": " "}))
+
+    # ---- 搜到之后：AI 提取信息 ----
+    r = api("search", {"q": "证书"})
+    ids = [x["id"] for x in r["rows"]]
+    SENT.clear()
+    x = api("ai_extract", {"ids": ids, "question": "列出每个证书的持有人"})
+    check("界面：AI 提取信息（回答 + 逐个文件的表格）", x.get("answer", "").startswith("读了") and x["columns"] == ["人员", "证书"]
+          and len(x["rows"]) == x["files"] and all(len(y["values"]) == 2 for y in x["rows"]), x)
+    sent = json.dumps(SENT[-1]["body"], ensure_ascii=False) if SENT else ""
+    check("界面：AI 提取只发选中文件的文字", "列出每个证书的持有人" in sent and "王芳" in sent and "团建" not in sent)
+    check("界面：AI 提取丢掉越界的编号", all(y["values"][0] != "越界" for y in x["rows"]))
+    check("界面：AI 提取要先写要求", "error" in api("ai_extract", {"ids": ids, "question": " "}))
+    check("界面：AI 提取最多 20 个文件", backend.EXTRACT_MAX == 20)
+    r0 = api("search", {"q": "folder:"})
+    check("界面：没有文字的文件不交给 AI", "error" in api("ai_extract", {"ids": [y["id"] for y in r0["rows"]][:3], "question": "x"}))
+    xp = os.path.join(tmp, "AI提取.xlsx")
+    api("export_extract", dict(x, path=xp))
+    from openpyxl import load_workbook
+    wb = load_workbook(xp)
+    check("界面：AI 提取结果保存为 Excel", wb.sheetnames == ["提取结果", "说明"] and wb["提取结果"].cell(1, 3).value == "人员"
+          and wb["提取结果"].max_row == len(x["rows"]) + 1 and wb["说明"].cell(1, 2).value == "列出每个证书的持有人")
+
+    # ---- 首页示例：来自真实文件 ----
+    sg = api("suggest")
+    check("界面：首页搜索示例来自索引里的文件", isinstance(sg, list) and sg and all(y["q"] and y["d"] for y in sg), sg)
+    check("界面：示例点了能搜到东西", all(api("search", {"q": y["q"]}).get("total", 0) > 0 for y in sg if not y["q"].startswith("dm:")),
+          [(y["q"], api("search", {"q": y["q"]}).get("total")) for y in sg])
+
+    # ---- 索引进度详情 ----
+    j = api("job_info")
+    check("界面：空闲时显示上次更新结果", not j["busy"] and j["last"] and j["last"]["phase"] == "done"
+          and "new" in j["last"]["stats"] and j["last_time"], j.get("last"))
+    api("index_now", True, True)
+    seen, t0 = None, time.time()
+    while time.time() - t0 < 120:
+        j = api("job_info")
+        if j.get("index") and j["index"]["phase"] == "read" and j["index"]["done"] > 0:
+            seen = j
+            break
+        if not j["busy"]:
+            break
+        time.sleep(0.05)
+    check("界面：更新时显示详细进度（阶段、已读 / 总数、正在处理、刚读完）", seen is not None
+          and seen["index"]["total"] >= seen["index"]["done"] > 0 and isinstance(seen["index"]["current"], list)
+          and seen["index"]["recent"] and seen["index"]["recent"][0]["how"], seen and seen["index"])
+    wait_idle()
+    j = api("job_info")
+    check("界面：更新完成后记录读了多少、用时多久", j["last"]["done"] == j["last"]["total"] > 0 and j["last"]["force"]
+          and j["last"]["current"] == [], j["last"])
 
     # ---- 材料篮 + 输出 ----
     api("basket_clear")

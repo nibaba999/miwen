@@ -66,7 +66,7 @@ jobs:
           --hidden-import win32com.client --hidden-import pythoncom
           --hidden-import anthropic --hidden-import olefile --collect-submodules watchdog
           --collect-all webview --collect-all clr_loader --hidden-import clr
-          --icon assets/icon.ico --add-data "webui;webui" app.py
+          --icon assets/icon.ico --add-data "webui;webui" --add-data "assets/icon.png;assets" --hidden-import pystray._win32 app.py
 
       - name: 编译（Mac）
         if: runner.os == 'macOS'
@@ -76,7 +76,7 @@ jobs:
           --collect-all rapidocr_onnxruntime
           --hidden-import anthropic --hidden-import olefile --collect-submodules watchdog
           --collect-all webview
-          --icon assets/icon.icns --add-data "webui:webui" app.py
+          --icon assets/icon.icns --add-data "webui:webui" --add-data "assets/icon.png:assets" app.py
 
       # Windows 主程序没有控制台窗口，不能当命令行用；另做一个小的命令行程序 wensuo-cli.exe 放在同一文件夹
       - name: 编译命令行（Windows）

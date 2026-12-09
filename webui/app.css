@@ -350,3 +350,71 @@ label.field > small, .hint { display: block; font-size: 12px; color: var(--text-
 .notice.warn { background: var(--orange-weak); } .notice.warn svg { color: var(--orange); }
 
 .codebox { flex: 1; margin: 0; padding: 10px 12px; background: var(--line-2); border-radius: 8px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow: auto; color: var(--text-2); }
+
+/* ---------- 首页：一行搜索示例 ---------- */
+.tryline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; height: 30px; overflow: hidden; margin-top: 16px; }
+.tryline .lbl { color: var(--text-3); font-size: 13px; flex: none; line-height: 30px; }
+.tryline .chip.try { background: var(--panel); font-weight: 500; color: var(--primary); border-color: var(--primary-weak-2); flex: none; max-width: 240px; }
+.tryline .chip.try:hover { background: var(--primary-weak); }
+.tryline .chip.try { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-block; line-height: 26px; }
+.tryline .chip.ai-c { color: var(--ai); border-color: #ddd0ff; display: inline-flex; }
+.tryline .chip.ai-c:hover { background: var(--ai-weak); }
+.tryline .more { flex: none; }
+.home .stats { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.home .stat { padding: 12px 14px; }
+.home .stat .v { font-size: 21px; }
+
+/* ---------- AI 相关按钮 ---------- */
+.btn.ai-t { color: var(--ai); }
+.btn.ai-t:hover { background: var(--ai-weak); }
+.btn.ai-o { color: var(--ai); border-color: #ddd0ff; }
+.btn.ai-o:hover:not(:disabled) { background: var(--ai-weak); }
+.switch.mini { padding: 0; gap: 6px; }
+.switch.mini .lb { font-size: 12.5px; color: var(--ai); font-weight: 500; }
+.radio { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); cursor: pointer; }
+.ex-table { max-height: 46vh; overflow: auto; border: 1px solid var(--line-2); border-radius: 10px; margin-top: 12px; }
+.ex-table .table { margin: 0; }
+.ex-table th { position: sticky; top: 0; background: #faf8ff; z-index: 1; }
+.ex-table td { vertical-align: top; }
+.flink { color: var(--primary); cursor: pointer; }
+.flink:hover { text-decoration: underline; }
+
+/* ---------- 左下角状态 + 弹窗 ---------- */
+.status-card { cursor: pointer; transition: box-shadow .15s; }
+.status-card:hover { box-shadow: 0 0 0 1px var(--primary-weak-2), var(--shadow); }
+.status-card .more { font-size: 11.5px; margin-top: 6px; }
+.status-pop { position: fixed; left: 236px; bottom: 12px; width: 400px; max-height: calc(100vh - 40px); overflow: auto; background: var(--panel);
+  border-radius: 14px; box-shadow: var(--shadow-lg); border: 1px solid var(--line); padding: 14px 16px; z-index: 50; font-size: 13px; }
+.status-pop .pop-h { font-weight: 700; font-size: 14px; margin-bottom: 10px; }
+
+/* ---------- 索引进度 ---------- */
+.ix-steps { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+.ix-steps span { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-3); padding: 3px 10px 3px 4px; border-radius: 14px; background: var(--hover); }
+.ix-steps span i { font-style: normal; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; background: #fff; font-size: 11px; }
+.ix-steps span.on { background: var(--primary-weak); color: var(--primary); font-weight: 600; }
+.ix-steps span.on i { background: var(--primary); color: #fff; }
+.ix-steps span.done { color: var(--green); }
+.ix-steps span.done svg { width: 14px; height: 14px; margin-left: 2px; }
+.ix-big { font-size: 14px; color: var(--text-2); margin: 2px 0; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.ix-big b { font-size: 22px; color: var(--text); font-variant-numeric: tabular-nums; }
+.ix-big .pct { margin-left: auto; font-weight: 700; color: var(--primary); font-variant-numeric: tabular-nums; }
+.ix-meta { color: var(--text-3); font-size: 12.5px; margin-top: 8px; }
+.ix-meta b { color: var(--text-2); }
+.ix-cur { margin-top: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; color: var(--text-2); }
+.ix-nums { display: flex; gap: 16px; margin-top: 12px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-3); }
+.ix-nums b { color: var(--text); font-size: 15px; margin-right: 4px; font-variant-numeric: tabular-nums; }
+.ix-nums .red b { color: var(--red); }
+.ix-nums .muted b { color: var(--text-3); }
+.ix-sec { margin: 14px 0 4px; font-size: 12px; color: var(--text-3); font-weight: 600; }
+.ix-sec.red, .red { color: var(--red); }
+svg.i.red { color: var(--red); } svg.i.green { color: var(--green); }
+.ix-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 12.5px; min-width: 0; }
+.ix-row .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.ix-row .t { flex: none; max-width: 55%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.ix-row .tag.ocr { background: var(--orange-weak); color: var(--orange); }
+.spin.s { width: 12px; height: 12px; border-width: 2px; flex: none; }
+.ix-idle { display: flex; gap: 12px; align-items: center; }
+.ix-idle .okc { width: 38px; height: 38px; border-radius: 12px; background: var(--green-weak); color: var(--green); display: grid; place-items: center; flex: none; }
+.res-head { flex-wrap: wrap; row-gap: 4px; }
+.res-head > .btn { white-space: nowrap; flex: none; }
+.res-head > span { white-space: nowrap; }

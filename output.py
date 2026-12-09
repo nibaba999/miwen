@@ -184,3 +184,40 @@ def write_manifest(items, path):
     ws.auto_filter.ref = ws.dimensions
     wb.save(path)
     return path
+
+
+def write_extract(data, path):
+    """AI 提取结果 → Excel：第一张表是逐个文件提取出的字段，第二张是要求和 AI 的回答。"""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "提取结果"
+    cols = ["序号", "文件"] + list(data.get("columns") or []) + ["完整路径"]
+    ws.append(cols)
+    head_fill = PatternFill("solid", fgColor="EFE7FB")
+    for i, c in enumerate(cols, 1):
+        ws.cell(1, i).font = Font(bold=True)
+        ws.cell(1, i).fill = head_fill
+        ws.column_dimensions[get_column_letter(i)].width = 6 if i == 1 else (30 if i == 2 or i == len(cols) else 20)
+    link_font = Font(color="0563C1", underline="single")
+    for n, r in enumerate(data.get("rows") or [], 1):
+        ws.append([n, r.get("title") or r.get("name") or ""] + list(r.get("values") or []) + [r.get("path") or ""])
+        cell = ws.cell(n + 1, 2)
+        if r.get("path"):
+            cell.hyperlink = _link(r["path"])
+            cell.font = link_font
+        for c in ws[n + 1]:
+            c.alignment = Alignment(wrap_text=True, vertical="top")
+    ws.freeze_panes = "C2"
+    ws2 = wb.create_sheet("说明")
+    ws2.column_dimensions["A"].width = 12
+    ws2.column_dimensions["B"].width = 90
+    for k, v in (("要求", data.get("question") or ""), ("AI 回答", data.get("answer") or ""),
+                 ("模型", data.get("used") or ""), ("提醒", "内容由 AI 根据文件文字提取，可能有误，重要信息请打开原文件核对。")):
+        ws2.append([k, v])
+        ws2.cell(ws2.max_row, 1).font = Font(bold=True)
+        ws2.cell(ws2.max_row, 2).alignment = Alignment(wrap_text=True, vertical="top")
+    wb.save(path)
+    return path

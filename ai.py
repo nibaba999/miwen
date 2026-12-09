@@ -338,3 +338,44 @@ def test_connection(settings, cfg):
 
 def any_ready(settings):
     return any(providers.is_ready(p) for p in settings.get("ai_providers", []))
+
+
+# ---------- 从搜到的文件里提取信息 ----------
+EXTRACT_SYSTEM = """你是文件信息提取助手。用户先用关键词搜到了一些文件，现在想从这些文件里提取信息或得到答案。
+下面会给出用户的要求，以及若干文件（编号、文件名、文件里的文字；文字可能来自 OCR，可能有错别字，敏感号码可能已被隐藏为 *）。
+只根据给出的文字回答，找不到的就留空，绝不编造。只输出 JSON：
+{
+ "answer": "用几句话直接回答用户的要求或总结结果（不超过200字）；如果文件里找不到，就说明找不到",
+ "columns": ["要提取的字段名，按用户要求定，2到6个，例如『甲方』『金额』『到期日』"],
+ "rows": [{"i": 文件编号, "values": ["与 columns 一一对应的值，找不到写空字符串"]}]
+}
+rows 只包含与要求相关的文件，按文件编号顺序。"""
+EXTRACT_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["answer", "columns", "rows"],
+                  "properties": {"answer": _STR, "columns": _STRS, "rows": {"type": "array", "items": {
+                      "type": "object", "additionalProperties": False, "required": ["i", "values"],
+                      "properties": {"i": {"type": "integer"}, "values": _STRS}}}}}
+
+
+def extract(settings, question, files, budget=24000):
+    """files: [dict(name, text)]。返回 dict(answer, columns, rows=[(下标, [值…])])。"""
+    n = max(1, len(files))
+    per = max(300, min(int(settings.get("ai_max_chars", 3000) or 3000), budget // n))
+    parts = []
+    for i, f in enumerate(files, 1):
+        text = (f.get("text") or "").strip()[:per]
+        if settings.get("ai_mask_sensitive", True):
+            text = mask(text)
+        parts.append("[%d] 文件名：%s\n%s" % (i, f.get("name", ""), text or "（没有读取到文字）"))
+    user = "用户的要求：%s\n\n文件：\n\n%s" % (question, "\n\n".join(parts))
+    d = call(settings, "extract", EXTRACT_SYSTEM, user, EXTRACT_SCHEMA, max_tokens=3000)
+    cols = [str(c).strip() for c in d.get("columns", []) if str(c).strip()][:8]
+    rows = []
+    for r in d.get("rows", []):
+        try:
+            i = int(r.get("i")) - 1
+        except (TypeError, ValueError):
+            continue
+        if 0 <= i < len(files):
+            vals = [str(v) for v in (r.get("values") or [])][:len(cols)]
+            rows.append((i, vals + [""] * (len(cols) - len(vals))))
+    return {"answer": str(d.get("answer", "")).strip(), "columns": cols, "rows": rows}

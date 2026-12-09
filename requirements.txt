@@ -11,3 +11,4 @@ anthropic>=2.18
 watchdog>=4.0
 pywebview>=5.0
 pywin32>=306; sys_platform == "win32"
+pystray>=0.19; sys_platform == "win32"

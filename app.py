@@ -10,10 +10,10 @@ import os
 import sys
 
 
-def resource_dir():
+def resource_dir(sub="webui"):
     """打包后资源在临时解压目录里；源码运行时就在本文件旁边。"""
     base = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(base, "webui")
+    return os.path.join(base, sub)
 
 
 def main():
@@ -21,6 +21,12 @@ def main():
         import agent
         if sys.argv[1] in agent.COMMANDS or sys.argv[1] in ("-h", "--help"):
             sys.exit(agent.main(sys.argv[1:]))    # 带参数运行 = 命令行（Mac 上 .app 里的主程序也能这样用）
+    import background
+    import config
+    inst = background.SingleInstance(config.data_dir())
+    if not inst.acquire():
+        inst.ask_other_to_show()                    # 文索已经在运行（可能在后台）：把它的窗口叫出来
+        return
     import backend
     import webview
     b = backend.Backend()
@@ -34,6 +40,10 @@ def main():
                                 text_select=True)
     b.window = win
     win.events.closed += b.shutdown
+    bg = background.Background(win, b, icon_path=os.path.join(resource_dir("assets"), "icon.png"))
+    bg.install()                                    # 关闭窗口 = 藏到后台（设置里可关）
+    inst.watch(bg.show)
+    b.background = bg
     if os.environ.get("WENSUO_SELFCHECK"):          # 打包后自检：打印页面地址和加载情况
         import threading
         import time

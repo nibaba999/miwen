@@ -149,6 +149,9 @@ class Backend:
         self.job_stop = None
         self.progress = {"text": "", "done": 0, "total": 0}
         self.last_index = None
+        self.last_info = None                    # 上次索引更新的详细结果（给“索引”页看）
+        self.indexer = None                      # 正在运行的索引任务（用来读详细进度）
+        self.job_t0 = 0
         self.watcher = None
         self.wdb = None
         self.window = None                       # 桌面窗口（用于选择文件夹等对话框）
@@ -291,6 +294,45 @@ class Backend:
             res["candidates"] = len(cands)
             res["rerank_used"] = ai.last_used()
         return res
+
+    def ai_extract(self, p):
+        """搜到文件以后，再让 AI 从这些文件里提取信息 / 回答问题。p: ids（最多 20 个）、question。"""
+        q = (p.get("question") or "").strip()
+        if not q:
+            return {"error": "请先写下要提取什么"}
+        if not ai.any_ready(self.settings):
+            return {"error": "还没有可用的 AI 模型，请先到“设置 → AI 模型”添加并填写 API Key。", "need_setup": True}
+        ids = [int(i) for i in (p.get("ids") or [])][:EXTRACT_MAX]
+        with self.lock:
+            by = {r["id"]: r for r in self.db.get_many(ids)}
+        rows = [by[i] for i in ids if i in by and by[i]["kind"] != "文件夹"]
+        with_text = [r for r in rows if (r["content"] or "").strip()]
+        if not with_text:
+            return {"error": "这些文件里没有读取到文字（可能是只索引了名称的格式），AI 没法提取。"}
+        try:
+            d = ai.extract(self.settings, q, [{"name": r["name"], "text": r["content"]} for r in with_text])
+        except ai.AIError as e:
+            return {"error": "AI 提取失败：%s" % e}
+        out = [{"id": with_text[i]["id"], "title": with_text[i]["alias"] or with_text[i]["ai_title"] or with_text[i]["name"],
+                "name": with_text[i]["name"], "path": with_text[i]["path"], "values": vals} for i, vals in d["rows"]]
+        return {"answer": d["answer"], "columns": d["columns"], "rows": out, "used": ai.last_used(),
+                "files": len(with_text), "skipped": len(rows) - len(with_text), "question": q}
+
+    def export_extract(self, p):
+        """把 AI 提取结果保存成 Excel。p: path、question、answer、columns、rows"""
+        path = p.get("path")
+        if not path:
+            return {"error": "请选择保存位置"}
+        try:
+            output.write_extract(p, path)
+        except OSError as e:
+            return {"error": "保存失败（文件是否正被 Excel 打开？）：%s" % e}
+        return {"ok": True, "path": path}
+
+    def suggest(self):
+        """首页“试试这样搜”：根据索引里真实的文件生成几条示例。"""
+        with self.lock:
+            return suggest_queries(self.db, self.settings.get("roots", []))
 
     def detail(self, fid, terms=None):
         with self.lock:
@@ -461,6 +503,7 @@ class Backend:
         self.job_kind = kind
         self.job_stop = stop
         self.progress = {"text": "", "done": 0, "total": 0}
+        self.job_t0 = time.time()
         self.job = threading.Thread(target=target, daemon=True)
         self.job.start()
 
@@ -468,6 +511,18 @@ class Backend:
         self.job_stop = None
         self.progress = {"text": "", "done": 0, "total": 0}
         self.emit("job_done", job=kind, text=text, **extra)
+
+    def job_info(self):
+        """左下角弹窗和“索引”页用的详细进度。"""
+        busy = self.busy()
+        out = {"busy": busy, "job": self.job_kind if busy else "", "progress": self.progress,
+               "elapsed": round(time.time() - self.job_t0, 1) if busy else 0,
+               "last": self.last_info, "last_time": fmt_time(self.last_index) if self.last_index else "",
+               "watching": self.watcher is not None, "activity": list(self.activity)[:20]}
+        ix = self.indexer
+        if busy and self.job_kind == "index" and ix is not None:
+            out["index"] = ix.info()
+        return out
 
     def stop_job(self):
         if self.job_stop:
@@ -487,9 +542,14 @@ class Backend:
             ix = Indexer(db, dict(self.settings), extra_skip=[self.data_dir, self.index_dir],
                          on_progress=lambda m, d, t: self._progress(m, d, t))
             holder["ix"] = ix
+            self.indexer = ix
             try:
                 st = ix.run(force=force)
                 self.last_index = time.time()
+                info = ix.info()
+                info.update(phase="stopped" if st.get("stopped") else "done", finished=time.strftime("%Y-%m-%d %H:%M:%S"),
+                            force=bool(force), current=[])
+                self.last_info = info
                 if st.get("stopped"):
                     text = "已停止。下次更新会从中断处继续。"
                 else:
@@ -502,6 +562,7 @@ class Backend:
             except Exception as e:
                 self._job_done("index", "索引出错：%s" % e, error=True)
             finally:
+                self.indexer = None
                 db.close()
         self._start_job("index", work, lambda: holder.get("ix") and holder["ix"].stop())
         return {"ok": True}
@@ -837,6 +898,71 @@ class Backend:
         return {"day": d, "month": m, "per": per, "recent": recent}
 
 
+EXTRACT_MAX = 20
+_GENERIC = {"新建", "副本", "文件", "文档", "图片", "截图", "照片", "表格", "最新", "修改", "最终", "终版", "定稿",
+            "资料", "备份", "附件", "未命名", "演示", "无标题", "新建文件夹", "工作簿", "微信图片"}
+
+
+def suggest_queries(db, roots):
+    """从最近的文件名里挑常见的词、常见的类型、常用的文件夹，组成几条可点的搜索示例。"""
+    import re
+    out = []
+    try:
+        rows = db.conn.execute(
+            "SELECT name, ext, kind, path, mtime, ai_type FROM files ORDER BY mtime DESC LIMIT 4000").fetchall()
+    except Exception:
+        return out
+    if not rows:
+        return out
+    words, types, exts, dirs = collections.Counter(), collections.Counter(), collections.Counter(), collections.Counter()
+    ext_words = collections.defaultdict(collections.Counter)
+    week = time.time() - 7 * 86400
+    recent_week = 0
+    norm_roots = [os.path.normpath(r) for r in roots]
+    for name, ext, kind, path, mtime, ai_type in rows:
+        if kind == "文件夹":
+            continue
+        if mtime and mtime > week:
+            recent_week += 1
+        stem = os.path.splitext(name)[0]
+        for w in set(re.findall(r"[\u4e00-\u9fff]{2,6}", stem)):
+            if w not in _GENERIC:
+                words[w] += 1
+                if ext:
+                    ext_words[ext.lstrip(".")][w] += 1
+        if ai_type:
+            types[ai_type] += 1
+        if ext and ext not in (".jpg", ".jpeg", ".png", ".heic", ".mov", ".mp4", ".zip"):
+            exts[ext.lstrip(".")] += 1
+        for r in norm_roots:
+            if path.startswith(r + os.sep):
+                first = path[len(r) + 1:].split(os.sep)[0]
+                if first and first != name:
+                    dirs[first] += 1
+                break
+    used = set()
+
+    def add(q, d):
+        if q not in used:
+            used.add(q)
+            out.append({"q": q, "d": d})
+    for w, n in words.most_common(3):
+        if n >= 2:
+            add(w, "文件名或内容里有“%s”的（%d 个文件名里就有）" % (w, n))
+    for t, n in types.most_common(1):
+        add(t, "AI 整理过的“%s”" % t)
+    if exts:
+        e = exts.most_common(1)[0][0]
+        w = next((w for w, n in ext_words[e].most_common(6) if w not in used and n >= 2), "")
+        add(("ext:%s %s" % (e, w)).strip(), "只看 .%s 文件%s" % (e, "，并且提到“%s”" % w if w else ""))
+    if dirs:
+        dname = dirs.most_common(1)[0][0]
+        add("path:%s" % dname if " " not in dname else 'path:"%s"' % dname, "只在“%s”文件夹里找" % dname)
+    if recent_week:
+        add("dm:本周", "本周改过的文件（%d 个）" % recent_week)
+    return out[:6]
+
+
 def _context(text, terms, width=40):
     low = text.lower()
     for t in terms:
@@ -852,7 +978,8 @@ class Bridge:
     ALLOWED = {
         "state", "poll", "startup", "search", "ai_find", "detail", "open", "set_user", "syntax_help",
         "basket_add", "basket_add_search", "basket_remove", "basket_clear", "basket_list",
-        "export", "export_list", "open_any", "stop_job", "index_now", "activity_list",
+        "export", "export_list", "open_any", "stop_job", "index_now", "activity_list", "job_info",
+        "ai_extract", "export_extract", "suggest",
         "ai_plan", "ai_run", "review_list", "roots_info", "roots_set", "roots_add", "roots_remove",
         "pick_folder", "pick_save", "settings_get", "settings_save", "provider_new", "provider_test",
         "usage_summary", "index_storage", "index_compact", "index_move",
