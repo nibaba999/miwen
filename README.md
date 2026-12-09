@@ -1,22 +1,23 @@
 <div align="center">
 
-<img src="docs/images/banner-zh.png" alt="文索 WenSuo：本地文件智能搜索" width="100%">
+<img src="docs/images/banner-zh.png" alt="觅文 MiWen：本地文件智能搜索" width="100%">
 
 **简体中文** · [English](README.en.md)
 
-[![编译](https://img.shields.io/github/actions/workflow/status/nibaba999/wensuo/build.yml?branch=main&label=%E7%BC%96%E8%AF%91&logo=githubactions&logoColor=white)](../../actions)
+[![编译](https://img.shields.io/github/actions/workflow/status/nibaba999/miwen/build.yml?branch=main&label=%E7%BC%96%E8%AF%91&logo=githubactions&logoColor=white)](../../actions)
 ![平台](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%20%7C%20macOS-4d7cff)
 ![OCR](https://img.shields.io/badge/OCR-100%25%20%E6%9C%AC%E5%9C%B0-00a870)
 ![许可证](https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-AGPL--3.0-f5a623)
 ![Python](https://img.shields.io/badge/Python-3.11-3776ab?logo=python&logoColor=white)
-![测试](https://img.shields.io/badge/%E8%87%AA%E5%8A%A8%E5%8C%96%E6%B5%8B%E8%AF%95-342%20%E9%A1%B9%E5%85%A8%E7%BB%BF-7b4dff)
+![测试](https://img.shields.io/badge/%E8%87%AA%E5%8A%A8%E5%8C%96%E6%B5%8B%E8%AF%95-344%20%E9%A1%B9%E5%85%A8%E7%BB%BF-7b4dff)
 
 <h3>你的文件，你一喊它就到。</h3>
 
 像 Everything 一样快，但它还**认字**：Word、Excel、PPT、PDF 里的字，<br>
-连手机拍的照片、扫描件里的字，统统搜得到。全程在你电脑上完成，一个字节都不往外跑。
+连手机拍的照片、扫描件里的字，统统搜得到。全程在你电脑上完成，一个字节都不往外跑。<br>
+<sub>（原名“文索”，v1.3.0 起改名“觅文”，老用户直接装新版即可，索引和设置都会保留）</sub>
 
-[⬇️ 下载](#️-下载安装) · [✨ 功能](#-它能干啥) · [🔌 接入 AI 助手](#-让-ai-助手也能用文索) · [🔒 隐私](#-隐私三不原则) · [📖 使用说明](使用说明.md) · [🙏 致敬 Everything](#-先感谢-everything) · [🤖 Vibe coding](#-一个-vibe-coding-作品) · [🤝 一起开发](#-一起来开发)
+[⬇️ 下载](#️-下载安装) · [✨ 功能](#-它能干啥) · [🔌 接入 AI 助手](#-让-ai-助手也能用觅文) · [🔒 隐私](#-隐私三不原则) · [📖 使用说明](使用说明.md) · [🙏 致敬 Everything](#-先感谢-everything) · [🤖 Vibe coding](#-一个-vibe-coding-作品) · [🤝 一起开发](#-一起来开发)
 
 </div>
 
@@ -24,7 +25,7 @@
 
 <img src="docs/images/search.png" alt="搜索“合同”：照片里的施工合同、Excel 台账、Word 租约、扫描版 PDF 一起找出来" width="100%">
 
-<p align="center"><sub>☝️ 搜“合同”：照片里的、表格里的、Word 里的、扫描件里的，1.7 毫秒全部到齐。</sub></p>
+<p align="center"><sub>☝️ 搜“合同”：照片里的、表格里的、Word 里的、扫描件里的，眨眼间全部到齐。</sub></p>
 
 ---
 
@@ -35,7 +36,7 @@
 - 🗂 文件名全是 `IMG_2031.jpg`、`新建文档(3).docx`、`最终版_改_再改.pptx`。
 - 🔍 系统自带搜索转了半天圈，最后告诉你：**没找到**。
 
-**文索就是来治这个的。** 你只要记得文件里的随便几个字，剩下的交给它。
+**觅文就是来治这个的。** 你只要记得文件里的随便几个字，剩下的交给它。
 
 ## ✨ 它能干啥
 
@@ -54,7 +55,7 @@
 
 **认得的格式**：Word（docx / doc / wps / rtf）· Excel（xlsx / xls / et / csv）· PPT · PDF（含扫描版）· 图片（jpg / png / bmp / tif / webp）· WPS / LibreOffice 开放文档 · 网页 · 字幕和歌词 · Markdown · JSON / XML / YAML · 各种代码文件……其他任何文件都能按名字搜到。
 
-> 💡 扩展名被改错了（比如旧版 doc 改成了 .docx）、文件结构有点小毛病（某些编辑器另存的 pptx），文索也会想办法把字读出来。
+> 💡 扩展名被改错了（比如旧版 doc 改成了 .docx）、文件结构有点小毛病（某些编辑器另存的 pptx），觅文也会想办法把字读出来。
 
 ### 👀 点开就能看到它认出了啥
 
@@ -64,7 +65,7 @@
 
 ### ✨ 记不清名字？说人话就行
 
-<img src="docs/images/ai-find.png" alt="AI 找文件：输入“找一下去年签的那份办公室租房合同”，AI 拆出关键词并给每个结果打分、写理由" width="100%">
+<img src="docs/images/ai-find.png" alt="AI 找：在搜索框里输入“找一下去年签的那份办公室租房合同”，AI 拆出关键词并给每个结果打分、写理由" width="100%">
 
 <p align="center"><sub>AI 先把你的话拆成“租赁 / 租房 / 租约 / 合同……”在本地查一遍，再给候选打分、写理由。</sub></p>
 
@@ -74,18 +75,18 @@ AI 是**可选的**：不配置 AI，全部搜索功能照样能用。想用的�
 
 可以同时配好几个，一个挂了自动换下一个；按天、按月设上限，**钱包不会被悄悄掏空**。
 
-## 🔌 让 AI 助手也能用文索
+## 🔌 让 AI 助手也能用觅文
 
-Claude Code、Codex、WorkBuddy、DeepSeek Harness……现在的 AI 助手很能干，可它们不知道你电脑里有什么。文索可以给它们当“眼睛”：
+Claude Code、Codex、WorkBuddy、DeepSeek Harness……现在的 AI 助手很能干，可它们不知道你电脑里有什么。觅文可以给它们当“眼睛”：
 
 > **你**：帮我找一下和云帆物业签的那份租赁合同，租期到什么时候？<br>
-> **AI 助手**：（用文索搜“租赁合同 云帆”→ 读取合同全文）找到了，在 `我的文件/合同/2025 办公室租赁合同.docx`，租期到 2027 年 2 月……
+> **AI 助手**：（用觅文搜“租赁合同 云帆”→ 读取合同全文）找到了，在 `我的文件/合同/2025 办公室租赁合同.docx`，租期到 2027 年 2 月……
 
 | 接入方式 | 适合 | 怎么接 |
 |---|---|---|
 | **MCP** | Claude Code、Codex、WorkBuddy、DeepSeek Harness 等支持 MCP 的助手 | 设置 → AI 助手，复制对应的那一段 |
 | **Skill** | 支持 Skills（`SKILL.md`）的助手 | 设置 → AI 助手 →「保存到桌面」，再导入 |
-| **命令行** | 任何能执行命令的程序和脚本 | `wensuo-cli search 合同 --json` |
+| **命令行** | 任何能执行命令的程序和脚本 | `miwen-cli search 合同 --json` |
 
 - 🔐 **默认关闭**：要在设置里打开“允许其他程序查询”才能用，关掉立刻生效。
 - 👁 **只读**：只能搜索和读取索引里的文字，不能修改、移动、删除任何文件。
@@ -116,9 +117,9 @@ Claude Code、Codex、WorkBuddy、DeepSeek Harness……现在的 AI 助手很�
 
 | 系统 | 安装包 | 怎么装 |
 |---|---|---|
-| 🪟 Windows 10 / 11 | **[WenSuo-Windows-Setup.exe](https://github.com/nibaba999/wensuo/releases/latest/download/WenSuo-Windows-Setup.exe)** | 双击，一路“下一步”，装好后开始菜单和桌面都有“文索” |
-| 🍎 Mac（M1 / M2 / M3 / M4…） | **[WenSuo-Mac-AppleSilicon.dmg](https://github.com/nibaba999/wensuo/releases/latest/download/WenSuo-Mac-AppleSilicon.dmg)** | 双击打开，把“文索”拖进“应用程序” |
-| 🍏 Mac（Intel 芯片） | **[WenSuo-Mac-Intel.dmg](https://github.com/nibaba999/wensuo/releases/latest/download/WenSuo-Mac-Intel.dmg)** | 同上 |
+| 🪟 Windows 10 / 11 | **[MiWen-Windows-Setup.exe](https://github.com/nibaba999/miwen/releases/latest/download/MiWen-Windows-Setup.exe)** | 双击，一路“下一步”，装好后开始菜单和桌面都有“觅文” |
+| 🍎 Mac（M1 / M2 / M3 / M4…） | **[MiWen-Mac-AppleSilicon.dmg](https://github.com/nibaba999/miwen/releases/latest/download/MiWen-Mac-AppleSilicon.dmg)** | 双击打开，把“觅文”拖进“应用程序” |
+| 🍏 Mac（Intel 芯片） | **[MiWen-Mac-Intel.dmg](https://github.com/nibaba999/miwen/releases/latest/download/MiWen-Mac-Intel.dmg)** | 同上 |
 
 > 🤔 不知道自己的 Mac 是哪种芯片？点左上角  →“关于本机”，“芯片”写着 Apple M 开头的选 Apple 芯片，写着 Intel 的选 Intel。
 
@@ -158,14 +159,14 @@ Claude Code、Codex、WorkBuddy、DeepSeek Harness……现在的 AI 助手很�
 <details>
 <summary><b>Mac 上的旧版 .doc 能读吗？</b></summary>
 
-能。文索直接解析 Word 97–2003 格式，不需要装 Word，Windows 和 Mac 都一样。
+能。觅文直接解析 Word 97–2003 格式，不需要装 Word，Windows 和 Mac 都一样。
 </details>
 
 ## 🙏 先感谢 Everything
 
-**没有 [Everything](https://www.voidtools.com/)，就没有文索。**
+**没有 [Everything](https://www.voidtools.com/)，就没有觅文。**
 
-voidtools 的 Everything 让无数人第一次知道：找文件原来可以**快到按下键就出结果**。我从第一天起就是照着它的样子做文索的，可以说文索是站在它的肩膀上长出来的：
+voidtools 的 Everything 让无数人第一次知道：找文件原来可以**快到按下键就出结果**。我从第一天起就是照着它的样子做觅文的，可以说觅文是站在它的肩膀上长出来的：
 
 - ⚡ **边打边搜**：不用按回车，不用等转圈，这个手感就是我跟 Everything 学的。
 - 🔣 **搜索语法**：`ext:pdf`、`path:合同`、`dm:thisweek`、`size:>10mb` 这一套过滤写法，我直接沿用了 Everything 用户最熟悉的习惯，老用户上手零成本。
@@ -173,23 +174,23 @@ voidtools 的 Everything 让无数人第一次知道：找文件原来可以**�
 
 我想做的，是在 Everything 的“快”上再往前走半步：**连文件里的字、照片里的字也一起搜**。
 
-> 说明：Everything 是 voidtools 出品的免费软件，文索没有使用它的代码，也和 voidtools 没有任何官方关系；以上是我作为它的忠实用户的感谢和致敬。在 Windows 上我强烈推荐两个一起用：找文件名用 Everything，找文件内容用文索 😉
+> 说明：Everything 是 voidtools 出品的免费软件，觅文没有使用它的代码，也和 voidtools 没有任何官方关系；以上是我作为它的忠实用户的感谢和致敬。在 Windows 上我强烈推荐两个一起用：找文件名用 Everything，找文件内容用觅文 😉
 
 ## 🤖 一个 vibe coding 作品
 
-文索是我的一次 **vibe coding** 实验：我没有逐行手写代码，而是用大白话把需求讲给 AI 编程助手（[Claude Code](https://claude.com/claude-code)）听，再一轮一轮地试用、挑毛病、提新要求。从需求、界面、代码，到测试、打包、GitHub 自动编译，全部在对话里完成。
+觅文是我的一次 **vibe coding** 实验：我没有逐行手写代码，而是用大白话把需求讲给 AI 编程助手（[Claude Code](https://claude.com/claude-code)）听，再一轮一轮地试用、挑毛病、提新要求。从需求、界面、代码，到测试、打包、GitHub 自动编译，全部在对话里完成。
 
 **我的几点体会：**
 
 1. 🗣 **会把问题说清楚，就能做出工具。** 我发现真正难的是想清楚“我到底要什么”，而不是语法。
-2. ✅ **测试是安全带。** AI 写得快，也会写错；有 342 项测试兜底，我每次大改都敢下手。
-3. 📂 **一定要用真文件试。** 测试全绿不代表真好用：一份旧版 .doc 读出一堆乱码，就是我拿自己的真实文件试出来的，后来才有了文索自己的 Word 97 解析器。
+2. ✅ **测试是安全带。** AI 写得快，也会写错；有 344 项测试兜底，我每次大改都敢下手。
+3. 📂 **一定要用真文件试。** 测试全绿不代表真好用：一份旧版 .doc 读出一堆乱码，就是我拿自己的真实文件试出来的，后来才有了觅文自己的 Word 97 解析器。
 4. 📏 **用数字说话。** “感觉有点大”变成“35MB → 3.2MB”，“感觉有点慢”变成“105 毫秒”，AI 才知道往哪儿优化，我也才知道它到底改好了没有。
 5. 🧑‍✈️ **方向盘在人手里。** AI 负责写，我负责判断“这是不是我要的”。
 
 ## 🤝 一起来开发
 
-文索还很年轻，**我非常欢迎各位作者一起来开发**：不管你是老司机，还是也想试试 vibe coding 的新朋友。
+觅文还很年轻，**我非常欢迎各位作者一起来开发**：不管你是老司机，还是也想试试 vibe coding 的新朋友。
 
 - 🐛 **报 Bug / 提想法**：直接开 [Issue](../../issues)，附上系统版本和文件类型就更好了。
 - 🔧 **提交代码**：Fork → 改 → 跑 `python tests/run_tests.py` 全绿 → 提 Pull Request。用 AI 写的代码一样欢迎，只要测试过得去 ✅
@@ -209,7 +210,7 @@ python3.11 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python app.py                  # 运行桌面版
 python devserver.py            # 或在浏览器里打开界面：http://127.0.0.1:8765/
-python tests/run_tests.py      # 342 项全功能自动化测试（用本地假 AI 服务器，不碰真实服务）
+python tests/run_tests.py      # 344 项全功能自动化测试（用本地假 AI 服务器，不碰真实服务）
 ```
 
 每次推送到 `main`，GitHub Actions 会在 Windows、Apple 芯片 Mac、Intel 芯片 Mac 上跑完测试并编译安装包；推送 `v*` 标签时自动发布到 Releases。
@@ -222,7 +223,7 @@ python tests/run_tests.py      # 342 项全功能自动化测试（用本地假 
 | `app.py` | 桌面窗口入口 |
 | `backend.py` | 界面调用的所有后台接口 |
 | `agent.py` / `cli.py` | 给 AI 助手用的只读命令行和 MCP 服务 |
-| `skills/wensuo/` | 通用 Skill（SKILL.md） |
+| `skills/miwen/` | 通用 Skill（SKILL.md） |
 | `indexer.py` | 扫描文件夹、并行读取 / OCR、增量更新 |
 | `extractors.py` | 各种格式取文字、本地 OCR、Word 97 解析 |
 | `db.py` | 索引数据库：压缩存储、全文检索、摘要 |
@@ -236,11 +237,11 @@ python tests/run_tests.py      # 342 项全功能自动化测试（用本地假 
 
 ## 💜 也感谢这些开源项目
 
-文索能跑起来，全靠下面这些开源项目和服务，我真心感谢每一个。它们都值得一颗 ⭐：
+觅文能跑起来，全靠下面这些开源项目和服务，我真心感谢每一个。它们都值得一颗 ⭐：
 
-| 项目 | 在文索里干啥 |
+| 项目 | 在觅文里干啥 |
 |---|---|
-| [SQLite](https://sqlite.org/) · FTS5 | 索引数据库和全文检索，文索的心脏 |
+| [SQLite](https://sqlite.org/) · FTS5 | 索引数据库和全文检索，觅文的心脏 |
 | [RapidOCR](https://github.com/RapidAI/RapidOCR) | 本地 OCR，照片和扫描件里的字全靠它（模型来自 [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)） |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime) | 在本机 CPU 上跑 OCR 模型 |
 | [PyMuPDF](https://github.com/pymupdf/PyMuPDF)（[MuPDF](https://mupdf.com/)） | 读 PDF 文字、把扫描页转成图片 |
@@ -260,7 +261,7 @@ python tests/run_tests.py      # 342 项全功能自动化测试（用本地假 
 
 ## 📜 许可证
 
-Copyright © 2026 nibaba999 和文索贡献者，采用 [GNU AGPL-3.0](LICENSE) 开源。
+Copyright © 2026 nibaba999 和觅文贡献者，采用 [GNU AGPL-3.0](LICENSE) 开源。
 
 - ✅ 个人、公司都可以**免费使用**，也可以商用。
 - ✅ 可以随便研究、修改。
@@ -268,9 +269,9 @@ Copyright © 2026 nibaba999 和文索贡献者，采用 [GNU AGPL-3.0](LICENSE) 
 
 一句话：欢迎大家用，也欢迎大家改，但改好了请分享回来，别拿去闭源 🤝
 
-如果你想在闭源的商业产品里使用文索，请[开个 Issue](../../issues) 和我商量单独授权。
+如果你想在闭源的商业产品里使用觅文，请[开个 Issue](../../issues) 和我商量单独授权。
 
-> 文索用到的 [PyMuPDF](https://github.com/pymupdf/PyMuPDF) 本身也是 AGPL-3.0 许可证。
+> 觅文用到的 [PyMuPDF](https://github.com/pymupdf/PyMuPDF) 本身也是 AGPL-3.0 许可证。
 
 <div align="center"><sub>截图里的文件、人名、公司全是虚构的演示数据，请勿对号入座 🙈</sub><br><br>
 

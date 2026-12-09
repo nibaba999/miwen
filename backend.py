@@ -1,4 +1,4 @@
-"""文索的“后台”：把索引、搜索、AI、材料篮、输出、设置等功能整理成一组简单的接口，
+"""觅文的“后台”：把索引、搜索、AI、材料篮、输出、设置等功能整理成一组简单的接口，
 供网页界面（webui/）调用。所有接口的参数和返回值都是普通的字典 / 列表（可转成 JSON）。
 
 原则：只读。从不移动、重命名、修改或删除任何原始文件。
@@ -137,7 +137,7 @@ class Backend:
         if want and os.path.isdir(want):
             self.index_dir = want
         elif want:
-            self.index_warning = "索引所在的位置现在打不开（%s），暂时使用默认位置。连接那块磁盘后重新打开文索即可。" % want
+            self.index_warning = "索引所在的位置现在打不开（%s），暂时使用默认位置。连接那块磁盘后重新打开觅文即可。" % want
         self.db_path = os.path.join(self.index_dir, "index.db")
         self.db = DB(self.db_path)
         ai.set_usage_path(os.path.join(self.data_dir, "usage.db"))
@@ -158,7 +158,7 @@ class Backend:
         self._basket_path = os.path.join(self.data_dir, "basket.json")
         self.basket = self._load_basket()
         self._auto_timer = None
-        self.start_page = ""                     # 启动后打开的页面（WENSUO_OPEN，演示 / 检查用）
+        self.start_page = ""                     # 启动后打开的页面（MIWEN_OPEN，演示 / 检查用）
 
     # ================= 基础 =================
     def emit(self, kind, **data):
@@ -434,7 +434,7 @@ class Backend:
         return {"rows": out, "count": len(out), "size_h": fmt_size(sum(r["size"] or 0 for r in rows)),
                 "namings": output.NAMINGS, "groups": output.GROUPS,
                 "default_dest": os.path.join(os.path.expanduser("~"), "Desktop",
-                                             "文索输出_%s" % time.strftime("%Y%m%d_%H%M"))}
+                                             "觅文输出_%s" % time.strftime("%Y%m%d_%H%M"))}
 
     # ================= 输出 =================
     def export(self, p):
@@ -862,12 +862,12 @@ class Backend:
         return {"snippets": agent.setup_snippets(), "log": log, "skill": agent.skill_md(agent.setup_snippets()["command"])}
 
     def agent_save_skill(self, folder=None):
-        """把 Skill 存成 wensuo/SKILL.md（默认放到桌面），再由用户导入或复制到 AI 助手的 skills 文件夹。"""
+        """把 Skill 存成 miwen/SKILL.md（默认放到桌面），再由用户导入或复制到 AI 助手的 skills 文件夹。"""
         import agent
         folder = folder or os.path.join(os.path.expanduser("~"), "Desktop")
         if not os.path.isdir(folder):
             return {"error": "文件夹不存在：%s" % folder}
-        d = os.path.join(folder, "wensuo")
+        d = os.path.join(folder, "miwen")
         os.makedirs(d, exist_ok=True)
         p = os.path.join(d, "SKILL.md")
         with open(p, "w", encoding="utf-8") as f:
@@ -878,7 +878,7 @@ class Backend:
         import agent
         p = os.path.join(self.data_dir, agent.LOG_NAME)
         if os.path.exists(p):
-            os.remove(p)              # 只删文索自己的查询记录
+            os.remove(p)              # 只删觅文自己的查询记录
         return {"ok": True}
 
     def usage_summary(self):

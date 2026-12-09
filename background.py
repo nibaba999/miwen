@@ -1,8 +1,8 @@
-"""关闭窗口后在后台继续运行（实时监控不中断），以及“只开一个文索”。
+"""关闭窗口后在后台继续运行（实时监控不中断），以及“只开一个觅文”。
 
-- Windows：窗口关掉后，任务栏右下角（通知区域）留一个文索图标：单击打开，右键可以“立即更新索引”或“退出”。
-- Mac：窗口关掉后文索留在程序坞里，点程序坞图标就回来；⌘Q 或程序坞右键“退出”才真正退出。
-- 再次双击文索时，不会开第二个，而是把已经在运行的那个窗口叫出来。
+- Windows：窗口关掉后，任务栏右下角（通知区域）留一个觅文图标：单击打开，右键可以“立即更新索引”或“退出”。
+- Mac：窗口关掉后觅文留在程序坞里，点程序坞图标就回来；⌘Q 或程序坞右键“退出”才真正退出。
+- 再次双击觅文时，不会开第二个，而是把已经在运行的那个窗口叫出来。
 
 只用本机文件互相通知，不开任何网络端口。
 """
@@ -17,7 +17,7 @@ IS_MAC = sys.platform == "darwin"
 
 # ================= 只开一个 =================
 class SingleInstance:
-    """用一个加锁的文件判断是否已有文索在运行；已有时留个“请显示窗口”的条子给它。"""
+    """用一个加锁的文件判断是否已有觅文在运行；已有时留个“请显示窗口”的条子给它。"""
 
     def __init__(self, data_dir):
         self.dir = data_dir
@@ -26,7 +26,7 @@ class SingleInstance:
         self._fh = None
 
     def acquire(self):
-        """拿到锁返回 True；已有文索在运行返回 False。"""
+        """拿到锁返回 True；已有觅文在运行返回 False。"""
         try:
             os.makedirs(self.dir, exist_ok=True)
             fh = open(self.lock_path, "a+")
@@ -62,7 +62,7 @@ class SingleInstance:
                         on_request()
                 except Exception:
                     pass
-        threading.Thread(target=loop, daemon=True, name="wensuo-instance").start()
+        threading.Thread(target=loop, daemon=True, name="miwen-instance").start()
 
 
 # ================= 后台运行 =================
@@ -112,8 +112,8 @@ class Background:
                 config.save(self.b.settings)
             except Exception:
                 pass
-            self.notify("文索还在后台运行，文件变化会继续自动更新。"
-                        + ("点任务栏右下角的文索图标就能打开；右键图标可以退出。" if IS_WIN else "点程序坞里的文索图标就能打开；⌘Q 退出。"))
+            self.notify("觅文还在后台运行，文件变化会继续自动更新。"
+                        + ("点任务栏右下角的觅文图标就能打开；右键图标可以退出。" if IS_WIN else "点程序坞里的觅文图标就能打开；⌘Q 退出。"))
 
     def show(self):
         self.hidden = False
@@ -144,7 +144,7 @@ class Background:
     def notify(self, text):
         if self.tray is not None:
             try:
-                self.tray.notify(text, "文索")
+                self.tray.notify(text, "觅文")
             except Exception:
                 pass
 
@@ -172,13 +172,13 @@ class Background:
             self.b.index_now(manual=True)
 
         menu = pystray.Menu(
-            pystray.MenuItem("打开文索", lambda icon, item: self.show(), default=True),
+            pystray.MenuItem("打开觅文", lambda icon, item: self.show(), default=True),
             pystray.MenuItem("立即更新索引", update),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("退出文索", lambda icon, item: self.quit()),
+            pystray.MenuItem("退出觅文", lambda icon, item: self.quit()),
         )
-        self.tray = pystray.Icon("WenSuo", img, "文索 · 本地文件智能搜索", menu)
-        threading.Thread(target=self.tray.run, daemon=True, name="wensuo-tray").start()
+        self.tray = pystray.Icon("MiWen", img, "觅文 · 本地文件智能搜索", menu)
+        threading.Thread(target=self.tray.run, daemon=True, name="miwen-tray").start()
 
     def _mac_delegate(self):
         """点程序坞图标 → 显示窗口；⌘Q → 真正退出。（替换 pywebview 的程序代理，加上这两条。）"""
@@ -190,10 +190,10 @@ class Background:
         bg = self
         Base = cocoa.BrowserView.AppDelegate
 
-        class WenSuoAppDelegate(Base):
+        class MiWenAppDelegate(Base):
             def applicationShouldTerminate_(self, app):
                 bg.quitting = True
-                r = objc.super(WenSuoAppDelegate, self).applicationShouldTerminate_(app)
+                r = objc.super(MiWenAppDelegate, self).applicationShouldTerminate_(app)
                 if not r:
                     bg.quitting = False
                 return r
@@ -203,4 +203,4 @@ class Background:
                     threading.Thread(target=bg.show, daemon=True).start()
                 return True
 
-        cocoa.BrowserView.AppDelegate = WenSuoAppDelegate
+        cocoa.BrowserView.AppDelegate = MiWenAppDelegate

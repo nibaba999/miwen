@@ -347,7 +347,7 @@ class Indexer:
         t0 = last_commit = time.time()
         done = 0
         it = iter(todo)
-        with ThreadPoolExecutor(workers, thread_name_prefix="wensuo-read") as ex:
+        with ThreadPoolExecutor(workers, thread_name_prefix="miwen-read") as ex:
             running = {}
 
             def submit_next():

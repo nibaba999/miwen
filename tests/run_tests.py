@@ -1,4 +1,4 @@
-"""文索 全功能自动化测试。
+"""觅文 全功能自动化测试。
 
 用法：python tests/run_tests.py [--no-gui]
 会在临时目录生成样本文件（证书图片、扫描版 PDF、Word、Excel、PPT、CSV 等），
@@ -137,7 +137,7 @@ def start_fake_server():
 # ---------------- 测试 ----------------
 def main():
     no_gui = "--no-gui" in sys.argv
-    tmp = tempfile.mkdtemp(prefix="wensuo_test_")
+    tmp = tempfile.mkdtemp(prefix="miwen_test_")
     fx = os.path.join(tmp, "资料")
     subprocess.run([sys.executable, "-W", "ignore", os.path.join(HERE, "make_fixtures.py"), fx], check=True)
     before = tree_hash(fx)
@@ -498,20 +498,20 @@ def multi_model_tests(tmp, url, P_DS):
 
 
 def background_tests(tmp):
-    """关闭窗口 = 藏到后台；再次打开文索 = 叫出已经在运行的那个。"""
+    """关闭窗口 = 藏到后台；再次打开觅文 = 叫出已经在运行的那个。"""
     import background
-    section("4g. 后台运行 + 只开一个文索")
+    section("4g. 后台运行 + 只开一个觅文")
     bd = os.path.join(tmp, "bg_data")
     a, b2 = background.SingleInstance(bd), background.SingleInstance(bd)
-    check("第一个文索拿到锁", a.acquire())
-    check("第二个文索发现已有一个在运行", not b2.acquire())
+    check("第一个觅文拿到锁", a.acquire())
+    check("第二个觅文发现已有一个在运行", not b2.acquire())
     shown = []
     a.watch(lambda: shown.append(1))
     b2.ask_other_to_show()
     t0 = time.time()
     while not shown and time.time() - t0 < 5:
         time.sleep(0.1)
-    check("第二个文索让第一个显示窗口", shown == [1] and not os.path.exists(a.req_path))
+    check("第二个觅文让第一个显示窗口", shown == [1] and not os.path.exists(a.req_path))
 
     class Win:
         def __init__(self):
@@ -550,6 +550,15 @@ def background_tests(tmp):
     bg.quit()
     check("退出时真正关闭", bg.on_closing() is True and "destroy" in w.calls)
     check("默认开启后台运行", config.DEFAULTS["run_in_background"] is True)
+    old, new = os.path.join(tmp, "改名", "WenSuo"), os.path.join(tmp, "改名", "MiWen")
+    os.makedirs(old)
+    with open(os.path.join(old, "settings.json"), "w") as f:
+        f.write("{}")
+    config._adopt_old(old, new)
+    check("改名后自动接管旧的数据文件夹（文索 → 觅文）", os.path.exists(os.path.join(new, "settings.json")) and not os.path.exists(old))
+    os.makedirs(old)
+    config._adopt_old(old, new)
+    check("新数据文件夹已存在时不覆盖", os.path.isdir(old) and os.path.exists(os.path.join(new, "settings.json")))
 
 
 def agent_tests(tmp):
@@ -611,7 +620,7 @@ def agent_tests(tmp):
     check("每次查询都有记录（含被拒绝的）", len(log) >= 10 and any(x.get("error") for x in log), len(log))
 
     # 真正的子进程：命令行和 MCP（标准输入 / 输出）
-    env = dict(os.environ, WENSUO_DATA=ad, PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, MIWEN_DATA=ad, PYTHONIOENCODING="utf-8")
     cli = [sys.executable, os.path.join(ROOT, "cli.py")]
     out = subprocess.run(cli + ["search", "证书", "--json"], env=env, capture_output=True, timeout=60)
     js = json.loads(out.stdout.decode("utf-8"))
@@ -635,7 +644,7 @@ def agent_tests(tmp):
     inp = "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in msgs).encode("utf-8")
     out = subprocess.run(cli + ["mcp"], env=env, input=inp, capture_output=True, timeout=60)
     rep = {m["id"]: m for m in map(json.loads, out.stdout.decode("utf-8").splitlines())}
-    check("MCP：握手", rep[1]["result"]["serverInfo"]["name"] == "wensuo"
+    check("MCP：握手", rep[1]["result"]["serverInfo"]["name"] == "miwen"
           and rep[1]["result"]["protocolVersion"] == "2025-06-18", rep.get(1))
     check("MCP：通知不回复，其余每条都有回复", sorted(rep) == [1, 2, 3, 4, 5], sorted(rep))
     check("MCP：三个只读工具", sorted(t["name"] for t in rep[2]["result"]["tools"]) ==
@@ -650,12 +659,12 @@ def agent_tests(tmp):
     out = subprocess.run(cli + ["mcp"], env=env, input=json.dumps(msgs[3]).encode() + b"\n",
                          capture_output=True, timeout=60)
     check("MCP：关掉开关后立刻拒绝", json.loads(out.stdout)["result"]["isError"] is True)
-    sn = agent.setup_snippets(["/opt/文索/wensuo-cli", "--x"])
-    cfg = json.loads(sn["generic_json"])["mcpServers"]["wensuo"]
-    check("接入配置：通用 MCP JSON", cfg == {"command": "/opt/文索/wensuo-cli", "args": ["--x", "mcp"]}, cfg)
-    check("接入配置：Claude Code / Codex 命令", sn["claude_code"].startswith("claude mcp add --scope user wensuo -- ")
-          and sn["codex"].endswith(" mcp") and "[mcp_servers.wensuo]" in sn["codex_toml"])
-    with open(os.path.join(ROOT, "skills", "wensuo", "SKILL.md"), encoding="utf-8") as f:
+    sn = agent.setup_snippets(["/opt/觅文/miwen-cli", "--x"])
+    cfg = json.loads(sn["generic_json"])["mcpServers"]["miwen"]
+    check("接入配置：通用 MCP JSON", cfg == {"command": "/opt/觅文/miwen-cli", "args": ["--x", "mcp"]}, cfg)
+    check("接入配置：Claude Code / Codex 命令", sn["claude_code"].startswith("claude mcp add --scope user miwen -- ")
+          and sn["codex"].endswith(" mcp") and "[mcp_servers.miwen]" in sn["codex_toml"])
+    with open(os.path.join(ROOT, "skills", "miwen", "SKILL.md"), encoding="utf-8") as f:
         check("仓库里的 SKILL.md 与程序生成的一致", f.read() == agent.skill_md())
 
 

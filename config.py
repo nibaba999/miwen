@@ -48,10 +48,20 @@ def app_dir():
     return os.path.dirname(os.path.abspath(__file__))
 
 
+def _adopt_old(old, new):
+    """以前叫“文索”（WenSuo）：升级后第一次运行时，把旧的数据文件夹改名过来，索引和设置照常可用。"""
+    if os.path.isdir(old) and not os.path.exists(new):
+        try:
+            os.rename(old, new)
+        except OSError:
+            pass
+
+
 def data_dir():
     if getattr(sys, "frozen", False) and sys.platform == "darwin":
         # macOS 的 .app 包内部不能写入（会破坏签名），索引放到“应用程序支持”目录
-        d = os.path.join(os.path.expanduser("~"), "Library", "Application Support", "WenSuo")
+        d = os.path.join(os.path.expanduser("~"), "Library", "Application Support", "MiWen")
+        _adopt_old(os.path.join(os.path.dirname(d), "WenSuo"), d)
         os.makedirs(d, exist_ok=True)
         return d
     d = os.path.join(app_dir(), "data")
@@ -64,7 +74,8 @@ def data_dir():
         return d
     except OSError:
         base = os.environ.get("APPDATA") or os.path.expanduser("~")
-        d = os.path.join(base, "WenSuo")
+        d = os.path.join(base, "MiWen")
+        _adopt_old(os.path.join(base, "WenSuo"), d)
         os.makedirs(d, exist_ok=True)
         return d
 

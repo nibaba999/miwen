@@ -30,13 +30,13 @@ jobs:
         include:
           - os: windows-latest
             label: Windows
-            asset: WenSuo-Windows-Setup.exe
+            asset: MiWen-Windows-Setup.exe
           - os: macos-latest
             label: Mac（Apple 芯片）
-            asset: WenSuo-Mac-AppleSilicon.dmg
+            asset: MiWen-Mac-AppleSilicon.dmg
           - os: macos-15-intel
             label: Mac（Intel 芯片）
-            asset: WenSuo-Mac-Intel.dmg
+            asset: MiWen-Mac-Intel.dmg
     steps:
       - uses: actions/checkout@v4
 
@@ -61,7 +61,7 @@ jobs:
       - name: 编译（Windows）
         if: runner.os == 'Windows'
         run: >
-          pyinstaller --noconfirm --clean --windowed --name WenSuo
+          pyinstaller --noconfirm --clean --windowed --name MiWen
           --collect-all rapidocr_onnxruntime
           --hidden-import win32com.client --hidden-import pythoncom
           --hidden-import anthropic --hidden-import olefile --collect-submodules watchdog
@@ -71,39 +71,39 @@ jobs:
       - name: 编译（Mac）
         if: runner.os == 'macOS'
         run: >
-          pyinstaller --noconfirm --clean --windowed --name 文索
-          --osx-bundle-identifier com.wensuo.indexer
+          pyinstaller --noconfirm --clean --windowed --name 觅文
+          --osx-bundle-identifier com.miwen.indexer
           --collect-all rapidocr_onnxruntime
           --hidden-import anthropic --hidden-import olefile --collect-submodules watchdog
           --collect-all webview
           --icon assets/icon.icns --add-data "webui:webui" --add-data "assets/icon.png:assets" app.py
 
-      # Windows 主程序没有控制台窗口，不能当命令行用；另做一个小的命令行程序 wensuo-cli.exe 放在同一文件夹
+      # Windows 主程序没有控制台窗口，不能当命令行用；另做一个小的命令行程序 miwen-cli.exe 放在同一文件夹
       - name: 编译命令行（Windows）
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --console --name wensuo-cli --contents-directory _cli --exclude-module cv2 --exclude-module numpy --exclude-module fitz --exclude-module pymupdf --exclude-module docx --exclude-module pptx --exclude-module openpyxl --exclude-module xlrd --exclude-module olefile --exclude-module win32com --exclude-module pythoncom --exclude-module PIL --exclude-module rapidocr_onnxruntime --exclude-module onnxruntime --exclude-module webview --exclude-module anthropic --exclude-module watchdog --exclude-module tkinter --distpath build/cli-dist cli.py
+          pyinstaller --noconfirm --console --name miwen-cli --contents-directory _cli --exclude-module cv2 --exclude-module numpy --exclude-module fitz --exclude-module pymupdf --exclude-module docx --exclude-module pptx --exclude-module openpyxl --exclude-module xlrd --exclude-module olefile --exclude-module win32com --exclude-module pythoncom --exclude-module PIL --exclude-module rapidocr_onnxruntime --exclude-module onnxruntime --exclude-module webview --exclude-module anthropic --exclude-module watchdog --exclude-module tkinter --distpath build/cli-dist cli.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item -Path build/cli-dist/wensuo-cli/* -Destination dist/WenSuo -Recurse -Force
+          Copy-Item -Path build/cli-dist/miwen-cli/* -Destination dist/MiWen -Recurse -Force
 
       # 编译好的程序能当命令行和 MCP 服务用（用临时数据文件夹，不往安装包里写东西）
       - name: 检查命令行和 MCP
         shell: bash
         env:
-          WENSUO_DATA: ${{ runner.temp }}/ws-check
+          MIWEN_DATA: ${{ runner.temp }}/ws-check
         run: |
-          if [ "$RUNNER_OS" = "Windows" ]; then CLI="dist/WenSuo/wensuo-cli.exe"; else CLI="dist/文索.app/Contents/MacOS/文索"; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then CLI="dist/MiWen/miwen-cli.exe"; else CLI="dist/觅文.app/Contents/MacOS/觅文"; fi
           out=$("$CLI" stats 2>&1 || true)
           echo "$out"
           echo "$out" | grep -q "允许其他程序查询"
-          python -c "import json,os; os.makedirs(os.environ['WENSUO_DATA'], exist_ok=True); p=os.path.join(os.environ['WENSUO_DATA'],'settings.json'); json.dump({'agent_enabled': True}, open(p,'w'))"
+          python -c "import json,os; os.makedirs(os.environ['MIWEN_DATA'], exist_ok=True); p=os.path.join(os.environ['MIWEN_DATA'],'settings.json'); json.dump({'agent_enabled': True}, open(p,'w'))"
           out=$("$CLI" stats 2>&1 || true)
           echo "$out"
           echo "$out" | grep -q "还没有建立索引"
           rep=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | "$CLI" mcp)
           echo "$rep" | head -c 400
-          echo "$rep" | grep -q '"name": "wensuo"'
+          echo "$rep" | grep -q '"name": "miwen"'
           echo "$rep" | grep -q '"search_files"'
 
       # Windows：用 Inno Setup 做成安装程序（Setup.exe），带开始菜单、桌面快捷方式和卸载
@@ -114,18 +114,18 @@ jobs:
           $ver = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } else { "0.0.0-dev" }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           # 安装界面用中文：语言文件 installer/ChineseSimplified.isl 来自 Inno Setup 6.7.1 官方仓库
-          & $iscc "/DAppVer=$ver" installer/wensuo.iss
+          & $iscc "/DAppVer=$ver" installer/miwen.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Move-Item out/WenSuo-Windows-Setup.exe "${{ matrix.asset }}"
+          Move-Item out/MiWen-Windows-Setup.exe "${{ matrix.asset }}"
 
-      # Mac：做成 .dmg，打开后把“文索”拖进“应用程序”即可
+      # Mac：做成 .dmg，打开后把“觅文”拖进“应用程序”即可
       - name: 做安装包（Mac）
         if: runner.os == 'macOS'
         run: |
           mkdir -p dmg
-          ditto dist/文索.app dmg/文索.app
+          ditto dist/觅文.app dmg/觅文.app
           ln -s /Applications dmg/Applications
-          hdiutil create -volname "文索" -srcfolder dmg -ov -format UDZO "${{ matrix.asset }}"
+          hdiutil create -volname "觅文" -srcfolder dmg -ov -format UDZO "${{ matrix.asset }}"
 
       - name: 上传编译结果
         uses: actions/upload-artifact@v4
@@ -154,7 +154,7 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          name: 文索 ${{ github.ref_name }}
+          name: 觅文 ${{ github.ref_name }}
           body_path: release-notes.md
           files: |
             dist/*.exe

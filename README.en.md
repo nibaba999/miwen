@@ -1,20 +1,21 @@
 <div align="center">
 
-<img src="docs/images/banner-en.png" alt="WenSuo: local file search that can read" width="100%">
+<img src="docs/images/banner-en.png" alt="MiWen: local file search that can read" width="100%">
 
 [简体中文](README.md) · **English**
 
-[![Build](https://img.shields.io/github/actions/workflow/status/nibaba999/wensuo/build.yml?branch=main&label=build&logo=githubactions&logoColor=white)](../../actions)
+[![Build](https://img.shields.io/github/actions/workflow/status/nibaba999/miwen/build.yml?branch=main&label=build&logo=githubactions&logoColor=white)](../../actions)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS-4d7cff)
 ![OCR](https://img.shields.io/badge/OCR-100%25%20offline-00a870)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-f5a623)
 ![Python](https://img.shields.io/badge/Python-3.11-3776ab?logo=python&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-342%20passing-7b4dff)
+![Tests](https://img.shields.io/badge/tests-344%20passing-7b4dff)
 
 <h3>Your files come when you call them.</h3>
 
 Fast like Everything, except it can also **read**: text inside Word, Excel, PowerPoint and PDF,<br>
-and even text in phone photos and scanned pages. Everything happens on your machine; not a single byte leaves it.
+and even text in phone photos and scanned pages. Everything happens on your machine; not a single byte leaves it.<br>
+<sub>(Formerly “文索 / WenSuo”. Renamed to “觅文 / MiWen” in v1.3.0. Just install the new version; your index and settings are kept.)</sub>
 
 [⬇️ Download](#️-download) · [✨ Features](#-what-it-does) · [🔌 AI assistants](#-let-your-ai-assistant-use-it-too) · [🔒 Privacy](#-privacy-the-three-nevers) · [🙏 Everything](#-first-thank-you-everything) · [🤖 Vibe coding](#-a-vibe-coding-project) · [🤝 Contribute](#-build-it-with-me)
 
@@ -24,7 +25,7 @@ and even text in phone photos and scanned pages. Everything happens on your mach
 
 <img src="docs/images/search.png" alt="Searching for 'contract' finds a photographed contract, an Excel register, a Word lease and a scanned PDF" width="100%">
 
-<p align="center"><sub>☝️ Searching “合同” (contract): a photo, a spreadsheet, a Word doc and a scanned PDF, all found in 1.7 ms.</sub></p>
+<p align="center"><sub>☝️ Searching “合同” (contract): a photo, a spreadsheet, a Word doc and a scanned PDF, all found in a blink.</sub></p>
 
 > 🌏 Heads-up: the app's interface is in **Chinese** for now. Search works with any language, and English text is indexed and searchable.
 
@@ -37,7 +38,7 @@ and even text in phone photos and scanned pages. Everything happens on your mach
 - 🗂 Your files are named `IMG_2031.jpg`, `New Document (3).docx` and `FINAL_final_v2_really.pptx`.
 - 🔍 Your OS search spins for a while, then proudly reports: **nothing found**.
 
-**WenSuo fixes exactly this.** Remember a few words that were *in* the file, and it does the rest.
+**MiWen fixes exactly this.** Remember a few words that were *in* the file, and it does the rest.
 
 ## ✨ What it does
 
@@ -56,7 +57,7 @@ and even text in phone photos and scanned pages. Everything happens on your mach
 
 **Formats it reads**: Word (docx / doc / wps / rtf) · Excel (xlsx / xls / et / csv) · PowerPoint · PDF (scanned too) · images (jpg / png / bmp / tif / webp) · OpenDocument · HTML · subtitles and lyrics · Markdown · JSON / XML / YAML · source code… Every other file is still findable by name.
 
-> 💡 Wrong extension (an old .doc renamed to .docx)? Slightly broken file (a pptx saved by a quirky editor)? WenSuo still does its best to get the words out.
+> 💡 Wrong extension (an old .doc renamed to .docx)? Slightly broken file (a pptx saved by a quirky editor)? MiWen still does its best to get the words out.
 
 ### 👀 Click a result to see what it read
 
@@ -78,16 +79,16 @@ Configure several and it falls back automatically when one fails. Set daily and 
 
 ## 🔌 Let your AI assistant use it too
 
-Claude Code, Codex, WorkBuddy, DeepSeek Harness… today's AI assistants are smart, but they can't see what's on your computer. WenSuo can be their eyes:
+Claude Code, Codex, WorkBuddy, DeepSeek Harness… today's AI assistants are smart, but they can't see what's on your computer. MiWen can be their eyes:
 
 > **You**: Find the lease we signed with Yunfan Property. When does it end?<br>
-> **Assistant**: (searches WenSuo for “lease Yunfan”, reads the full contract) Found it: `我的文件/合同/2025 办公室租赁合同.docx`. The lease runs until February 2027…
+> **Assistant**: (searches MiWen for “lease Yunfan”, reads the full contract) Found it: `我的文件/合同/2025 办公室租赁合同.docx`. The lease runs until February 2027…
 
 | How | For | Setup |
 |---|---|---|
 | **MCP** | Claude Code, Codex, WorkBuddy, DeepSeek Harness and any MCP-capable assistant | Settings → AI assistants, copy the matching snippet |
 | **Skill** | Assistants that support Skills (`SKILL.md`) | Settings → AI assistants → “Save to Desktop”, then import |
-| **Command line** | Any program or script | `wensuo-cli search contract --json` |
+| **Command line** | Any program or script | `miwen-cli search contract --json` |
 
 - 🔐 **Off by default**: turn on “Allow other programs to search” in Settings. Turning it off takes effect immediately.
 - 👁 **Read-only**: assistants can only search and read the indexed text. They can't edit, move or delete anything.
@@ -118,9 +119,9 @@ One click starts the download. All versions live under **[Releases](../../releas
 
 | System | Installer | How to install |
 |---|---|---|
-| 🪟 Windows 10 / 11 | **[WenSuo-Windows-Setup.exe](https://github.com/nibaba999/wensuo/releases/latest/download/WenSuo-Windows-Setup.exe)** | Double-click and keep hitting “Next”; WenSuo lands in the Start menu and on the desktop |
-| 🍎 Mac (Apple silicon: M1 / M2 / M3 / M4…) | **[WenSuo-Mac-AppleSilicon.dmg](https://github.com/nibaba999/wensuo/releases/latest/download/WenSuo-Mac-AppleSilicon.dmg)** | Open it and drag WenSuo into Applications |
-| 🍏 Mac (Intel) | **[WenSuo-Mac-Intel.dmg](https://github.com/nibaba999/wensuo/releases/latest/download/WenSuo-Mac-Intel.dmg)** | Same as above |
+| 🪟 Windows 10 / 11 | **[MiWen-Windows-Setup.exe](https://github.com/nibaba999/miwen/releases/latest/download/MiWen-Windows-Setup.exe)** | Double-click and keep hitting “Next”; MiWen lands in the Start menu and on the desktop |
+| 🍎 Mac (Apple silicon: M1 / M2 / M3 / M4…) | **[MiWen-Mac-AppleSilicon.dmg](https://github.com/nibaba999/miwen/releases/latest/download/MiWen-Mac-AppleSilicon.dmg)** | Open it and drag MiWen into Applications |
+| 🍏 Mac (Intel) | **[MiWen-Mac-Intel.dmg](https://github.com/nibaba999/miwen/releases/latest/download/MiWen-Mac-Intel.dmg)** | Same as above |
 
 > 🤔 Not sure which Mac you have? Click  → “About This Mac”. If “Chip” starts with Apple M, pick Apple silicon; if it says Intel, pick Intel.
 
@@ -159,33 +160,33 @@ Not at all. Search, OCR, the basket and live updates all work without it. AI is 
 
 ## 🙏 First, thank you, Everything
 
-**No [Everything](https://www.voidtools.com/), no WenSuo.**
+**No [Everything](https://www.voidtools.com/), no MiWen.**
 
-voidtools' Everything showed countless people that finding a file can be **instant, results before your finger leaves the key**. I modeled WenSuo on it from day one. You could say WenSuo grew up standing on Everything's shoulders:
+voidtools' Everything showed countless people that finding a file can be **instant, results before your finger leaves the key**. I modeled MiWen on it from day one. You could say MiWen grew up standing on Everything's shoulders:
 
 - ⚡ **Search as you type**: no Enter key, no spinner. I learned that feel straight from Everything.
 - 🔣 **Search syntax**: `ext:pdf`, `path:contracts`, `dm:thisweek`, `size:>10mb` follow the filter habits Everything users already know, which I kept on purpose, so there's nothing new to learn.
 - 📋 **One box, one list**: a minimal interface where the results do the talking. My tip of the hat.
 
-My goal with WenSuo is to take Everything's speed half a step further: **search the words inside files, and inside photos, too**.
+My goal with MiWen is to take Everything's speed half a step further: **search the words inside files, and inside photos, too**.
 
-> Note: Everything is freeware by voidtools. WenSuo uses none of its code and has no official connection with voidtools; this section is my thank-you as a long-time fan. On Windows I recommend using both: Everything for file names, WenSuo for what's inside 😉
+> Note: Everything is freeware by voidtools. MiWen uses none of its code and has no official connection with voidtools; this section is my thank-you as a long-time fan. On Windows I recommend using both: Everything for file names, MiWen for what's inside 😉
 
 ## 🤖 A vibe coding project
 
-WenSuo is my **vibe coding** experiment. I didn't write the code line by line. I described what I wanted in plain language to an AI coding assistant ([Claude Code](https://claude.com/claude-code)), then tried each build, pointed out problems and asked for more. Requirements, UI, code, tests, packaging and the GitHub build pipeline all came out of that conversation.
+MiWen is my **vibe coding** experiment. I didn't write the code line by line. I described what I wanted in plain language to an AI coding assistant ([Claude Code](https://claude.com/claude-code)), then tried each build, pointed out problems and asked for more. Requirements, UI, code, tests, packaging and the GitHub build pipeline all came out of that conversation.
 
 **What I learned:**
 
 1. 🗣 **If you can describe the problem, you can build the tool.** I found the hard part is knowing what you want, not the syntax.
-2. ✅ **Tests are the seatbelt.** AI writes fast and sometimes wrong. With 342 tests behind me, big changes stopped being scary.
-3. 📂 **Try it on real files.** Green tests don't mean it works in practice. An old .doc that came out as garbage only turned up when I tried my own real files, and that's why WenSuo now has its own Word 97 parser.
+2. ✅ **Tests are the seatbelt.** AI writes fast and sometimes wrong. With 344 tests behind me, big changes stopped being scary.
+3. 📂 **Try it on real files.** Green tests don't mean it works in practice. An old .doc that came out as garbage only turned up when I tried my own real files, and that's why MiWen now has its own Word 97 parser.
 4. 📏 **Talk in numbers.** “Feels big” became “35 MB → 3.2 MB”; “feels slow” became “105 ms”. Numbers tell the AI where to optimize, and tell me whether it actually got better.
 5. 🧑‍✈️ **I keep the steering wheel.** The AI writes the code; I decide whether it's what I actually wanted.
 
 ## 🤝 Build it with me
 
-WenSuo is young, and **I'd love other authors to join me**, whether you're a seasoned developer or want to try vibe coding yourself.
+MiWen is young, and **I'd love other authors to join me**, whether you're a seasoned developer or want to try vibe coding yourself.
 
 - 🐛 **Bugs and ideas**: open an [Issue](../../issues). Your OS and the file type help a lot.
 - 🔧 **Code**: fork, change, get `python tests/run_tests.py` all green, then open a Pull Request. AI-written code is welcome too, as long as the tests pass ✅
@@ -205,18 +206,18 @@ python3.11 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python app.py                  # desktop app
 python devserver.py            # or open the UI in a browser: http://127.0.0.1:8765/
-python tests/run_tests.py      # 342 end-to-end tests (uses a local fake AI server, never real services)
+python tests/run_tests.py      # 344 end-to-end tests (uses a local fake AI server, never real services)
 ```
 
 Every push to `main` makes GitHub Actions test and build on Windows, Apple-silicon macOS and Intel macOS. Pushing a `v*` tag publishes a Release.
 
 ## 💜 Thanks to these open-source projects
 
-WenSuo runs on the open-source projects and services below, and I'm genuinely grateful to every one of them. Each deserves a ⭐:
+MiWen runs on the open-source projects and services below, and I'm genuinely grateful to every one of them. Each deserves a ⭐:
 
-| Project | What it does in WenSuo |
+| Project | What it does in MiWen |
 |---|---|
-| [SQLite](https://sqlite.org/) · FTS5 | Index database and full-text search: the heart of WenSuo |
+| [SQLite](https://sqlite.org/) · FTS5 | Index database and full-text search: the heart of MiWen |
 | [RapidOCR](https://github.com/RapidAI/RapidOCR) | Local OCR for photos and scans (models from [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)) |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime) | Runs the OCR models on your CPU |
 | [PyMuPDF](https://github.com/pymupdf/PyMuPDF) ([MuPDF](https://mupdf.com/)) | Reads PDF text and renders scanned pages |
@@ -236,7 +237,7 @@ I'm also grateful to DeepSeek, Qwen, Kimi, Zhipu, Ollama and the other model ser
 
 ## 📜 License
 
-Copyright © 2026 nibaba999 and WenSuo contributors. Released under the [GNU AGPL-3.0](LICENSE).
+Copyright © 2026 nibaba999 and MiWen contributors. Released under the [GNU AGPL-3.0](LICENSE).
 
 - ✅ Free to use, for individuals and companies, commercial use included.
 - ✅ Free to study and modify.
@@ -244,9 +245,9 @@ Copyright © 2026 nibaba999 and WenSuo contributors. Released under the [GNU AGP
 
 In short: use it, change it, and please share your improvements back. No closed-source forks 🤝
 
-Want to use WenSuo in a closed-source commercial product? [Open an Issue](../../issues) and we can talk about a separate license.
+Want to use MiWen in a closed-source commercial product? [Open an Issue](../../issues) and we can talk about a separate license.
 
-> [PyMuPDF](https://github.com/pymupdf/PyMuPDF), which WenSuo uses, is AGPL-3.0 too.
+> [PyMuPDF](https://github.com/pymupdf/PyMuPDF), which MiWen uses, is AGPL-3.0 too.
 
 <div align="center"><sub>All files, names and companies in the screenshots are made-up demo data 🙈</sub><br><br>
 

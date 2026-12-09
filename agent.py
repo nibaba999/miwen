@@ -1,13 +1,13 @@
 """给其他程序（AI 助手等）用的只读查询接口：命令行 + MCP。
 
-  wensuo search 关键词 [--scope all|name|content] [--kind 文档] [--limit 20] [--json]
-  wensuo read <编号或完整路径> [--offset 0] [--max-chars 8000] [--json]
-  wensuo stats [--json]
-  wensuo mcp                     以 MCP 服务方式运行（标准输入 / 输出，JSON-RPC）
+  miwen search 关键词 [--scope all|name|content] [--kind 文档] [--limit 20] [--json]
+  miwen read <编号或完整路径> [--offset 0] [--max-chars 8000] [--json]
+  miwen stats [--json]
+  miwen mcp                     以 MCP 服务方式运行（标准输入 / 输出，JSON-RPC）
 
 安全：
   - 只读：以只读方式打开索引数据库，不改索引，更不碰原始文件。
-  - 默认关闭：要在文索“设置 → AI 助手”里打开“允许其他程序查询”才能用；关掉后立刻生效。
+  - 默认关闭：要在觅文“设置 → AI 助手”里打开“允许其他程序查询”才能用；关掉后立刻生效。
   - 可选打码：返回前隐藏身份证号、手机号、银行卡号等（默认打开）。
   - 留记录：每次查询都记在数据文件夹的 agent_log.jsonl 里，设置页可以查看。
 """
@@ -24,7 +24,7 @@ import config
 import query as Q
 from db import DB, SCHEMA_VERSION, _snip, snippet, unzip_text
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 COMMANDS = ("search", "read", "stats", "mcp", "syntax")
 LOG_NAME = "agent_log.jsonl"
 LOG_MAX = 1 << 20          # 记录文件超过 1MB 时只保留后一半
@@ -43,7 +43,7 @@ def _mask(text):
 
 
 class Reader:
-    """只读打开索引。每次调用都重新读设置：在文索里关掉开关，下一次查询就会被拒绝。"""
+    """只读打开索引。每次调用都重新读设置：在觅文里关掉开关，下一次查询就会被拒绝。"""
 
     def __init__(self, data_dir=None, client="命令行"):
         self.data_dir = data_dir or config.data_dir()
@@ -55,7 +55,7 @@ class Reader:
     def _settings(self):
         s = config.load(self.data_dir)
         if not s.get("agent_enabled"):
-            raise AgentError("文索还没有允许其他程序查询。请打开文索 → 设置 → AI 助手，"
+            raise AgentError("觅文还没有允许其他程序查询。请打开觅文 → 设置 → AI 助手，"
                              "打开“允许其他程序查询”并保存。")
         return s
 
@@ -66,7 +66,7 @@ class Reader:
         if self.db is not None and self.db_path == path:
             return self.db
         if not os.path.isfile(path):
-            raise AgentError("还没有建立索引。请先打开文索，添加要搜索的文件夹。")
+            raise AgentError("还没有建立索引。请先打开觅文，添加要搜索的文件夹。")
         uri = "file:" + urllib.request.pathname2url(os.path.abspath(path)) + "?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=30, check_same_thread=False,
                                detect_types=sqlite3.PARSE_DECLTYPES)
@@ -81,7 +81,7 @@ class Reader:
             raise AgentError("无法读取索引：%s" % e)
         if not r or r[0] != SCHEMA_VERSION:
             conn.close()
-            raise AgentError("索引是旧版本的。请先打开一次文索，它会自动转换。")
+            raise AgentError("索引是旧版本的。请先打开一次觅文，它会自动转换。")
         db = DB.__new__(DB)           # 不走 DB.__init__（那里会建表、改设置），只借用它的查询方法
         db.path, db.conn, db.migrated = path, conn, False
         db.has_fts = "files_cjk" in names and "files_fts" in names
@@ -298,7 +298,7 @@ TOOLS = [
 ]
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-INSTRUCTIONS = ("文索是用户电脑上的本地文件搜索工具（只读）。用户要找本机文件、问“某份材料在哪”、"
+INSTRUCTIONS = ("觅文是用户电脑上的本地文件搜索工具（只读）。用户要找本机文件、问“某份材料在哪”、"
                 "或需要引用本机文档内容时：先 search_files，再按编号 read_file。"
                 "搜不到时换同义词、去掉限制条件，或改用 scope=name / content。")
 
@@ -338,7 +338,7 @@ def handle(reader, msg):
             reader.client = str(ci.get("name"))[:60]
         return ok({"protocolVersion": want if want in PROTOCOLS else PROTOCOLS[0],
                    "capabilities": {"tools": {"listChanged": False}},
-                   "serverInfo": {"name": "wensuo", "title": "文索", "version": VERSION},
+                   "serverInfo": {"name": "miwen", "title": "觅文", "version": VERSION},
                    "instructions": INSTRUCTIONS})
     if method == "ping":
         return ok({})
@@ -382,10 +382,10 @@ def serve_mcp(reader, inp=None, out=None):
 
 # ======================= 接入说明（设置页、Skill） =======================
 def cli_command():
-    """其他程序调用文索命令行时用的命令（列表：程序 + 固定参数）。"""
+    """其他程序调用觅文命令行时用的命令（列表：程序 + 固定参数）。"""
     if getattr(sys, "frozen", False):
         if sys.platform == "win32":
-            return [os.path.join(config.app_dir(), "wensuo-cli.exe")]
+            return [os.path.join(config.app_dir(), "miwen-cli.exe")]
         return [sys.executable]                    # Mac：.app 里的主程序带参数运行时就是命令行
     return [sys.executable, os.path.join(config.app_dir(), "cli.py")]
 
@@ -405,46 +405,46 @@ def setup_snippets(cmd=None):
     cmd = cmd or cli_command()
     exe, pre = cmd[0], cmd[1:]
     mcp_args = pre + ["mcp"]
-    generic = json.dumps({"mcpServers": {"wensuo": {"command": exe, "args": mcp_args}}},
+    generic = json.dumps({"mcpServers": {"miwen": {"command": exe, "args": mcp_args}}},
                          ensure_ascii=False, indent=2)
-    toml = "[mcp_servers.wensuo]\ncommand = %s\nargs = [%s]\n" % (
+    toml = "[mcp_servers.miwen]\ncommand = %s\nargs = [%s]\n" % (
         _toml_str(exe), ", ".join(_toml_str(a) for a in mcp_args))
     return {
         "command": _shell_join(cmd),
         "try": _shell_join(cmd + ["search", "合同", "--limit", "5"]),
-        "claude_code": "claude mcp add --scope user wensuo -- " + _shell_join(cmd + ["mcp"]),
-        "codex": "codex mcp add wensuo -- " + _shell_join(cmd + ["mcp"]),
+        "claude_code": "claude mcp add --scope user miwen -- " + _shell_join(cmd + ["mcp"]),
+        "codex": "codex mcp add miwen -- " + _shell_join(cmd + ["mcp"]),
         "codex_toml": toml,
         "generic_json": generic,
     }
 
 
-def skill_md(command="wensuo"):
+def skill_md(command="miwen"):
     return SKILL_TEMPLATE.replace("{CMD}", command)
 
 
 SKILL_TEMPLATE = """---
-name: wensuo
-description: 用“文索”搜索用户电脑上的本地文件（文件名和文件里的文字，含图片、扫描件 OCR 出的字），并读取文件内容。用户要找本机的文件、问某份材料/合同/通知/表格在哪、或需要引用本机文档内容时使用。
+name: miwen
+description: 用“觅文”搜索用户电脑上的本地文件（文件名和文件里的文字，含图片、扫描件 OCR 出的字），并读取文件内容。用户要找本机的文件、问某份材料/合同/通知/表格在哪、或需要引用本机文档内容时使用。
 ---
 
-# 文索：搜索本机文件
+# 觅文：搜索本机文件
 
-文索已经给用户电脑上的文件建好了索引。通过它的命令行可以**只读**地搜索和读取，不会改动任何文件。
+觅文已经给用户电脑上的文件建好了索引。通过它的命令行可以**只读**地搜索和读取，不会改动任何文件。
 
-命令：`{CMD}`（下面写作 `wensuo`）
+命令：`{CMD}`（下面写作 `miwen`）
 
 ## 常用
 
 ```
-wensuo search 采购合同 --json                 # 名称和内容一起搜
-wensuo search "合同 dm:2025 ext:pdf" --json   # 加条件
-wensuo search 报销 --scope name --json        # 只搜文件名
-wensuo search 付款方式 --scope content --json # 只搜文件里的文字
-wensuo read 123 --json                        # 读取编号 123 的文件文字（编号来自 search）
-wensuo read 123 --offset 8000 --json          # 内容长时继续往后读
-wensuo stats --json                           # 索引概况
-wensuo syntax                                 # 完整搜索语法
+miwen search 采购合同 --json                 # 名称和内容一起搜
+miwen search "合同 dm:2025 ext:pdf" --json   # 加条件
+miwen search 报销 --scope name --json        # 只搜文件名
+miwen search 付款方式 --scope content --json # 只搜文件里的文字
+miwen read 123 --json                        # 读取编号 123 的文件文字（编号来自 search）
+miwen read 123 --offset 8000 --json          # 内容长时继续往后读
+miwen stats --json                           # 索引概况
+miwen syntax                                 # 完整搜索语法
 ```
 
 search 结果里有 `id`、`path`、`modified`、`snippet`（命中处前后的文字），AI 整理过的文件还有 `title`、`doc_type`、`people`、`date`。
@@ -463,7 +463,7 @@ search 结果里有 `id`、`path`、`modified`、`snippet`（命中处前后的�
 2. 结果多时加 `ext:`、`dm:`、`path:` 缩小范围。
 3. 需要内容时再 `read`；长文档按 `next_offset` 分段读，只读需要的部分。
 4. 回答时给出文件名和完整路径，方便用户打开。
-5. 如果返回“还没有允许其他程序查询”，请用户打开文索 → 设置 → AI 助手，打开开关后再试。
+5. 如果返回“还没有允许其他程序查询”，请用户打开觅文 → 设置 → AI 助手，打开开关后再试。
 6. 身份证号、手机号等可能被替换成 `[身份证号]` 这样的标记，这是用户开启了打码保护，不要试图绕过。
 """
 
@@ -496,10 +496,10 @@ def _print_stats(r):
 
 
 def build_parser():
-    p = argparse.ArgumentParser(prog="wensuo", description="文索命令行（只读查询本机文件索引）")
+    p = argparse.ArgumentParser(prog="miwen", description="觅文命令行（只读查询本机文件索引）")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("search", help="搜索文件")
-    s.add_argument("query", nargs="+", help="搜索语句，支持文索的搜索语法")
+    s.add_argument("query", nargs="+", help="搜索语句，支持觅文的搜索语法")
     s.add_argument("--scope", choices=SCOPES, default="all", help="all=名称和内容；name=只搜文件名；content=只搜内容")
     s.add_argument("--kind", choices=KINDS)
     s.add_argument("--limit", type=int, default=20)
@@ -529,7 +529,7 @@ def _utf8_pipes():
 def main(argv=None, data_dir=None):
     _utf8_pipes()
     a = build_parser().parse_args(argv)
-    data_dir = data_dir or os.environ.get("WENSUO_DATA") or None
+    data_dir = data_dir or os.environ.get("MIWEN_DATA") or os.environ.get("WENSUO_DATA") or None
     if a.cmd == "mcp":
         serve_mcp(Reader(data_dir, client="MCP"))
         return 0
@@ -548,7 +548,7 @@ def main(argv=None, data_dir=None):
         if getattr(a, "json", False):
             print(json.dumps({"error": str(e)}, ensure_ascii=False))
         else:
-            print("文索：" + str(e), file=sys.stderr)
+            print("觅文：" + str(e), file=sys.stderr)
         return 2
     if a.json:
         print(json.dumps(res, ensure_ascii=False, indent=1))

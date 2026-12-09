@@ -1,7 +1,7 @@
 """开发 / 测试用：在普通浏览器里打开界面（http://127.0.0.1:端口/），后台接口与桌面版完全相同。
 
 用法：python devserver.py [端口]   （只监听本机 127.0.0.1）
-环境变量 WENSUO_DATA 可指定数据目录（测试时用临时目录，不影响正式数据）。
+环境变量 MIWEN_DATA 可指定数据目录（测试时用临时目录，不影响正式数据）。
 """
 import http.server
 import json
@@ -66,8 +66,8 @@ def serve(port=0, data_dir=None):
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
-    srv, b = serve(port, os.environ.get("WENSUO_DATA"))
-    print("文索界面：http://127.0.0.1:%d/" % srv.server_address[1], flush=True)
+    srv, b = serve(port, os.environ.get("MIWEN_DATA"))
+    print("觅文界面：http://127.0.0.1:%d/" % srv.server_address[1], flush=True)
     try:
         threading.Event().wait()
     except KeyboardInterrupt:

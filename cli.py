@@ -1,4 +1,4 @@
-"""文索命令行入口（Windows 安装包里的 wensuo-cli.exe）。用法见 agent.py。"""
+"""觅文命令行入口（Windows 安装包里的 miwen-cli.exe）。用法见 agent.py。"""
 import sys
 
 import agent

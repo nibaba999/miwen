@@ -1,4 +1,4 @@
-/* 文索 · 界面逻辑。所有数据都通过 api() 向本机后台（backend.py）获取，不连接任何外部网站。 */
+/* 觅文 · 界面逻辑。所有数据都通过 api() 向本机后台（backend.py）获取，不连接任何外部网站。 */
 "use strict";
 
 // ================= 小工具 =================
@@ -113,7 +113,7 @@ async function pickSave(name) {
 
 // ================= 全局状态 =================
 function loadScope() {
-  try { const v = localStorage.getItem("wensuo.scope"); return ["all", "name", "content"].includes(v) ? v : "all"; } catch (e) { return "all"; }
+  try { const v = localStorage.getItem("miwen.scope"); return ["all", "name", "content"].includes(v) ? v : "all"; } catch (e) { return "all"; }
 }
 function loadFlag(k, d) {
   try { const v = localStorage.getItem(k); return v === null ? d : v === "1"; } catch (e) { return d; }
@@ -123,7 +123,7 @@ const S = {
   page: "search", st: { stats: {}, roots: [], models: {}, usage_today: {} },
   isMac: navigator.platform.toLowerCase().includes("mac"),
   search: { q: "", kind: "", time: "", review: false, sort: "auto", desc: null, scope: loadScope() },
-  aiMode: false, aiRerank: loadFlag("wensuo.rerank", true), ixTimer: null, popTimer: null,
+  aiMode: false, aiRerank: loadFlag("miwen.rerank", true), ixTimer: null, popTimer: null,
   lastTyping: 0, views: {}, cfg: null, cfgMeta: null, settingsTab: "general", dirty: false,
 };
 const KINDS = [["", "全部"], ["文档", "文档"], ["表格", "表格"], ["PDF", "PDF"], ["图片", "图片"], ["演示", "演示"], ["文本", "文本"], ["文件夹", "文件夹"], ["其他", "其他"]];
@@ -426,7 +426,7 @@ function renderScope() {
     `<button role="radio" aria-checked="${s.scope === v}" class="${s.scope === v ? "on" : ""}" data-scope="${v}" title="${esc(tip)}">${t}</button>`).join("");
   $$("#f-scope [data-scope]").forEach((b) => (b.onclick = () => {
     s.scope = b.dataset.scope;
-    try { localStorage.setItem("wensuo.scope", s.scope); } catch (e) { /* 存不了就只在本次有效 */ }
+    try { localStorage.setItem("miwen.scope", s.scope); } catch (e) { /* 存不了就只在本次有效 */ }
     $("#q").placeholder = SCOPE_HINT[s.scope];
     S.aiMode = false;
     renderScope(); doSearch(); $("#q").focus();
@@ -480,8 +480,8 @@ async function doSearch(keepSel = false) {
 async function renderHome(body) {
   const st = S.st;
   if (st.first_run) {
-    body.innerHTML = `<div class="empty" style="flex:1"><div class="ill">${icon("folder")}</div><h3>欢迎使用文索</h3>
-      <p>先告诉我要检索哪些文件夹，比如“文稿”“桌面”、工作资料盘、项目文件夹。<br>文索只读取文件内容建立索引，<b>不会移动、改名或修改任何文件</b>。</p>
+    body.innerHTML = `<div class="empty" style="flex:1"><div class="ill">${icon("folder")}</div><h3>欢迎使用觅文</h3>
+      <p>先告诉我要检索哪些文件夹，比如“文稿”“桌面”、工作资料盘、项目文件夹。<br>觅文只读取文件内容建立索引，<b>不会移动、改名或修改任何文件</b>。</p>
       <button class="btn primary lg" id="home-add">${icon("plus", "s")}添加文件夹</button></div>`;
     $("#home-add").onclick = addRoot;
     return;
@@ -568,7 +568,7 @@ async function aiFind() {
     <button class="btn ghost sm" id="ai-back" title="按关键词普通搜索">${icon("x", "s")}退出 AI</button></div>
     <div id="ai-list" style="flex:1;display:flex;flex-direction:column;min-height:0"></div>`;
   body.innerHTML = html;
-  $("#ai-rr").onchange = (e) => { S.aiRerank = e.target.checked; saveFlag("wensuo.rerank", S.aiRerank); aiFind(); };
+  $("#ai-rr").onchange = (e) => { S.aiRerank = e.target.checked; saveFlag("miwen.rerank", S.aiRerank); aiFind(); };
   $("#ai-back").onclick = () => { S.aiMode = false; doSearch(); $("#q").focus(); };
   const v = (S.views.search = new ListView($("#ai-list"), { empty: () => `<div class="empty"><div class="ill">${icon("search")}</div><h3>没有找到相关文件</h3><p>可以换个说法，或者退出 AI，直接搜文件里可能出现的词。</p></div>` }));
   let head = `找到 <b>${fmtNum(r.rows.length)}</b> 个`;
@@ -684,7 +684,7 @@ async function pageBasket() {
   v.setRows(b.rows);
   $("#bk-pick").onclick = async () => {
     const d = await pickFolder("选择输出位置");
-    if (d) $("#bk-dest").value = d + S.st.sep + "文索输出_" + new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
+    if (d) $("#bk-dest").value = d + S.st.sep + "觅文输出_" + new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
   };
   $("#bk-extract").onclick = () => aiExtract(b.rows, "材料篮");
   $("#bk-clear").onclick = async () => { if (await confirmBox("清空材料篮", "只是清空这个清单，不会删除任何文件。", "清空")) { await api("basket_clear"); refreshState(); pageBasket(); } };
@@ -787,7 +787,7 @@ async function pageIndex() {
   const el = $("#page-index");
   const r = await api("roots_info");
   const st = S.st;
-  el.innerHTML = `<div class="page-head"><h1>索引</h1><p>文索把这些文件夹（含子文件夹）里的文件名和文字记在索引里，搜索时只查索引，所以很快。只读取，不做任何修改。</p></div>
+  el.innerHTML = `<div class="page-head"><h1>索引</h1><p>觅文把这些文件夹（含子文件夹）里的文件名和文字记在索引里，搜索时只查索引，所以很快。只读取，不做任何修改。</p></div>
     <div class="page-body"><div class="stack">
       <div class="card"><div class="card-h"><h3>索引进度</h3><span class="sub" id="ix-sub"></span></div><div class="card-b" id="ix-live"><span class="muted small">正在读取…</span></div></div>
       <div class="card"><div class="card-h"><h3>文件夹</h3><span class="sub">${r.roots.length} 个</span><div class="r"><button class="btn primary sm" id="fd-add">${icon("plus", "s")}添加文件夹</button></div></div>
@@ -947,7 +947,7 @@ function bindStatusCard() {
 
 // ================= 设置 =================
 const GENERAL = [
-  ["run_in_background", "bool", "关闭窗口后在后台继续运行", "实时监控不中断。Windows 点任务栏右下角的文索图标、Mac 点程序坞图标就能打开；要彻底退出，Windows 右键托盘图标选“退出文索”，Mac 按 ⌘Q"],
+  ["run_in_background", "bool", "关闭窗口后在后台继续运行", "实时监控不中断。Windows 点任务栏右下角的觅文图标、Mac 点程序坞图标就能打开；要彻底退出，Windows 右键托盘图标选“退出觅文”，Mac 按 ⌘Q"],
   ["realtime_watch", "bool", "实时监控文件变化", "新建、修改、删除、改名后几秒内自动更新索引"],
   ["ocr_enabled", "bool", "识别图片和扫描件里的文字（本机 OCR）", "完全在本机进行，不联网"],
   ["old_office_enabled", "bool", "读取旧版 .doc / .wps", "直接解析，不需要装 Word；个别特殊文件再借助本机 Word / WPS 或系统工具"],
@@ -1229,18 +1229,18 @@ const AGENT_TOOLS = [
 
 function setAgent(body) {
   body.innerHTML = `<div class="stack" style="max-width:900px">
-    <div class="notice">${icon("info", "s")}<div>让 Claude Code、Codex、WorkBuddy、DeepSeek Harness 等 AI 助手也能用文索查你的文件。
-      它们通过<b>命令行</b>或 <b>MCP</b> 调用文索，<b>只能搜索和读取索引里的文字</b>，不能修改、移动或删除任何文件。
+    <div class="notice">${icon("info", "s")}<div>让 Claude Code、Codex、WorkBuddy、DeepSeek Harness 等 AI 助手也能用觅文查你的文件。
+      它们通过<b>命令行</b>或 <b>MCP</b> 调用觅文，<b>只能搜索和读取索引里的文字</b>，不能修改、移动或删除任何文件。
       注意：AI 助手读到的内容会发给它所用的大模型。</div></div>
     <div class="card"><div class="card-h"><h3>开关</h3></div><div class="card-b">
       ${fieldHtml(["agent_enabled", "bool", "允许其他程序查询", "默认关闭。关闭并保存后，所有查询立刻被拒绝"])}
       ${fieldHtml(["agent_mask", "bool", "返回前隐藏身份证号、手机号、银行卡号、邮箱、座机号", ""])}
       <div class="grid2" style="margin-top:8px">${fieldHtml(["agent_max_chars", "int", "一次最多读取多少字", "长文档会分段读取"])}</div></div></div>
     <div class="card"><div class="card-h"><h3>接入方法</h3><span class="sub">复制后粘贴到对应工具里</span></div><div class="card-b" id="agentSetup"><span class="muted small">正在读取…</span></div></div>
-    <div class="card"><div class="card-h"><h3>Skill（使用说明书）</h3><span class="sub">告诉 AI 什么时候该用文索、怎么写搜索语句</span>
+    <div class="card"><div class="card-h"><h3>Skill（使用说明书）</h3><span class="sub">告诉 AI 什么时候该用觅文、怎么写搜索语句</span>
       <div class="r"><button class="btn sm" id="skillCopy">复制内容</button><button class="btn primary sm" id="skillSave">保存到桌面</button></div></div>
-      <div class="card-b"><div class="hint">保存后桌面上会有一个 wensuo 文件夹（里面是 SKILL.md）。WorkBuddy 等可以直接导入；Claude Code 放到 ~/.claude/skills/ 下，Codex 放到 ~/.codex/skills/ 下。
-        只装 Skill 也能用（AI 会通过命令行调用文索）；和 MCP 一起装效果最好。</div></div></div>
+      <div class="card-b"><div class="hint">保存后桌面上会有一个 miwen 文件夹（里面是 SKILL.md）。WorkBuddy 等可以直接导入；Claude Code 放到 ~/.claude/skills/ 下，Codex 放到 ~/.codex/skills/ 下。
+        只装 Skill 也能用（AI 会通过命令行调用觅文）；和 MCP 一起装效果最好。</div></div></div>
     <div class="card"><div class="card-h"><h3>查询记录</h3><span class="sub">最近 100 次</span><div class="r"><button class="btn ghost sm" id="agentLogClear">清空记录</button></div></div>
       <div class="card-b" id="agentLog" style="max-height:380px;overflow:auto"></div></div></div>`;
   renderAgent();
