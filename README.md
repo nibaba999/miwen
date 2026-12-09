@@ -91,13 +91,13 @@ AI 是**可选的**：不配置 AI，全部搜索功能照样能用。想用的�
 
 ## ⬇️ 下载安装
 
-到 **[Releases](../../releases)** 下载最新版；还没有正式版时，到 **[Actions](../../actions)** 里最新一次绿色 ✅ 编译的页面底部下载。
+到 **[Releases](../../releases/latest)** 下载最新正式版。
 
 | 系统 | 下载哪个 |
 |---|---|
-| 🪟 Windows 10 / 11 | `文索-Windows版.zip`：解压后双击 `WenSuo.exe` |
-| 🍎 Mac（M1 / M2 / M3 / M4…） | `文索-Mac版-Apple芯片.zip` |
-| 🍏 Mac（Intel 芯片） | `文索-Mac版-Intel芯片.zip` |
+| 🪟 Windows 10 / 11 | `WenSuo-Windows.zip`：解压后双击 `WenSuo.exe` |
+| 🍎 Mac（M1 / M2 / M3 / M4…） | `WenSuo-Mac-AppleSilicon.zip` |
+| 🍏 Mac（Intel 芯片） | `WenSuo-Mac-Intel.zip` |
 
 程序没买代码签名证书（太贵了 😅），第一次打开时系统可能会拦一下：
 

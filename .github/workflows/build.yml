@@ -29,13 +29,13 @@ jobs:
         include:
           - os: windows-latest
             label: Windows
-            asset: 文索-Windows版
+            asset: WenSuo-Windows
           - os: macos-latest
             label: Mac（Apple 芯片）
-            asset: 文索-Mac版-Apple芯片
+            asset: WenSuo-Mac-AppleSilicon
           - os: macos-15-intel
             label: Mac（Intel 芯片）
-            asset: 文索-Mac版-Intel芯片
+            asset: WenSuo-Mac-Intel
     steps:
       - uses: actions/checkout@v4
 

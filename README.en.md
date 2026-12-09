@@ -93,13 +93,13 @@ Measured on an M2 laptop with 33,000 documents (130 MB of text):
 
 ## ⬇️ Download
 
-Grab the latest build from **[Releases](../../releases)**. Until there's a release, open the newest green ✅ run under **[Actions](../../actions)** and download from the bottom of the page.
+Grab the latest release from **[Releases](../../releases/latest)**.
 
 | System | File |
 |---|---|
-| 🪟 Windows 10 / 11 | `文索-Windows版.zip`: unzip, then double-click `WenSuo.exe` |
-| 🍎 Mac (Apple silicon: M1 / M2 / M3 / M4…) | `文索-Mac版-Apple芯片.zip` |
-| 🍏 Mac (Intel) | `文索-Mac版-Intel芯片.zip` |
+| 🪟 Windows 10 / 11 | `WenSuo-Windows.zip`: unzip, then double-click `WenSuo.exe` |
+| 🍎 Mac (Apple silicon: M1 / M2 / M3 / M4…) | `WenSuo-Mac-AppleSilicon.zip` |
+| 🍏 Mac (Intel) | `WenSuo-Mac-Intel.zip` |
 
 The app isn't code-signed (certificates are pricey 😅), so your OS may object the first time:
 
