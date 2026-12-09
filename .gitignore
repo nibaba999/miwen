@@ -16,3 +16,4 @@ data/
 settings.json
 basket.json
 .DS_Store
+installer/ChineseSimplified.isl

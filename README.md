@@ -91,17 +91,19 @@ AI 是**可选的**：不配置 AI，全部搜索功能照样能用。想用的�
 
 ## ⬇️ 下载安装
 
-到 **[Releases](../../releases/latest)** 下载最新正式版。
+点一下就开始下载，所有版本都在 **[Releases](../../releases/latest)**：
 
-| 系统 | 下载哪个 |
-|---|---|
-| 🪟 Windows 10 / 11 | `WenSuo-Windows.zip`：解压后双击 `WenSuo.exe` |
-| 🍎 Mac（M1 / M2 / M3 / M4…） | `WenSuo-Mac-AppleSilicon.zip` |
-| 🍏 Mac（Intel 芯片） | `WenSuo-Mac-Intel.zip` |
+| 系统 | 安装包 | 怎么装 |
+|---|---|---|
+| 🪟 Windows 10 / 11 | **[WenSuo-Windows-Setup.exe](https://github.com/nibaba999/wensuo/releases/latest/download/WenSuo-Windows-Setup.exe)** | 双击，一路“下一步”，装好后开始菜单和桌面都有“文索” |
+| 🍎 Mac（M1 / M2 / M3 / M4…） | **[WenSuo-Mac-AppleSilicon.dmg](https://github.com/nibaba999/wensuo/releases/latest/download/WenSuo-Mac-AppleSilicon.dmg)** | 双击打开，把“文索”拖进“应用程序” |
+| 🍏 Mac（Intel 芯片） | **[WenSuo-Mac-Intel.dmg](https://github.com/nibaba999/wensuo/releases/latest/download/WenSuo-Mac-Intel.dmg)** | 同上 |
+
+> 🤔 不知道自己的 Mac 是哪种芯片？点左上角  →“关于本机”，“芯片”写着 Apple M 开头的选 Apple 芯片，写着 Intel 的选 Intel。
 
 程序没买代码签名证书（太贵了 😅），第一次打开时系统可能会拦一下：
 
-- **Windows**：点“更多信息 → 仍要运行”。
+- **Windows**：安装时如果出现“Windows 已保护你的电脑”，点“更多信息 → 仍要运行”。
 - **Mac**：打开“系统设置 → 隐私与安全性”，往下翻，点“仍要打开”。
 
 然后在“索引文件夹”里加上想搜的文件夹，泡杯茶回来就好了 ☕。详细玩法见 **[使用说明](使用说明.md)**。

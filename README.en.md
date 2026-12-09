@@ -93,17 +93,19 @@ Measured on an M2 laptop with 33,000 documents (130 MB of text):
 
 ## ⬇️ Download
 
-Grab the latest release from **[Releases](../../releases/latest)**.
+One click starts the download. All versions live under **[Releases](../../releases/latest)**:
 
-| System | File |
-|---|---|
-| 🪟 Windows 10 / 11 | `WenSuo-Windows.zip`: unzip, then double-click `WenSuo.exe` |
-| 🍎 Mac (Apple silicon: M1 / M2 / M3 / M4…) | `WenSuo-Mac-AppleSilicon.zip` |
-| 🍏 Mac (Intel) | `WenSuo-Mac-Intel.zip` |
+| System | Installer | How to install |
+|---|---|---|
+| 🪟 Windows 10 / 11 | **[WenSuo-Windows-Setup.exe](https://github.com/nibaba999/wensuo/releases/latest/download/WenSuo-Windows-Setup.exe)** | Double-click and keep hitting “Next”; WenSuo lands in the Start menu and on the desktop |
+| 🍎 Mac (Apple silicon: M1 / M2 / M3 / M4…) | **[WenSuo-Mac-AppleSilicon.dmg](https://github.com/nibaba999/wensuo/releases/latest/download/WenSuo-Mac-AppleSilicon.dmg)** | Open it and drag WenSuo into Applications |
+| 🍏 Mac (Intel) | **[WenSuo-Mac-Intel.dmg](https://github.com/nibaba999/wensuo/releases/latest/download/WenSuo-Mac-Intel.dmg)** | Same as above |
+
+> 🤔 Not sure which Mac you have? Click  → “About This Mac”. If “Chip” starts with Apple M, pick Apple silicon; if it says Intel, pick Intel.
 
 The app isn't code-signed (certificates are pricey 😅), so your OS may object the first time:
 
-- **Windows**: click “More info → Run anyway”.
+- **Windows**: if the installer shows “Windows protected your PC”, click “More info → Run anyway”.
 - **Mac**: open “System Settings → Privacy & Security”, scroll down and click “Open Anyway”.
 
 Then add the folders you want to search under “索引文件夹” (Indexed folders), grab a coffee ☕, and you're set.

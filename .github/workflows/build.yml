@@ -1,5 +1,5 @@
 # 自动编译：每次推送代码，都在 GitHub 的云端电脑上编译 Windows 版和 Mac 版。
-#   - 编译好的程序在该次运行页面底部的 “Artifacts” 里下载（保留 30 天）。
+#   - 做好的安装包（Windows 的 Setup.exe、Mac 的 .dmg）在该次运行页面底部的 “Artifacts” 里下载（保留 30 天）。
 #   - 推送 v 开头的标签（例如 v1.2.0）时，还会自动发布到 “Releases” 页面，长期保存。
 #   - 也可以在 Actions 页面手动点 “Run workflow” 重新编译。
 name: 编译 Win 和 Mac 版
@@ -29,13 +29,13 @@ jobs:
         include:
           - os: windows-latest
             label: Windows
-            asset: WenSuo-Windows
+            asset: WenSuo-Windows-Setup.exe
           - os: macos-latest
             label: Mac（Apple 芯片）
-            asset: WenSuo-Mac-AppleSilicon
+            asset: WenSuo-Mac-AppleSilicon.dmg
           - os: macos-15-intel
             label: Mac（Intel 芯片）
-            asset: WenSuo-Mac-Intel
+            asset: WenSuo-Mac-Intel.dmg
     steps:
       - uses: actions/checkout@v4
 
@@ -77,26 +77,35 @@ jobs:
           --collect-all webview
           --add-data "webui:webui" app.py
 
-      - name: 打包（Windows）
+      # Windows：用 Inno Setup 做成安装程序（Setup.exe），带开始菜单、桌面快捷方式和卸载
+      - name: 做安装程序（Windows）
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Copy-Item 使用说明.md dist/WenSuo/
-          Compress-Archive -Path dist/WenSuo -DestinationPath "${{ matrix.asset }}.zip"
+          $ver = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } else { "0.0.0-dev" }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          $zh = "${env:ProgramFiles(x86)}\Inno Setup 6\Languages\ChineseSimplified.isl"
+          # 安装界面用中文：Inno Setup 6.5 起自带中文语言文件，版本太旧就先升级
+          if (-not (Test-Path $zh)) { choco upgrade innosetup -y --no-progress }
+          if (Test-Path $zh) { Copy-Item $zh installer/ } else { Write-Host "没有中文语言文件，安装界面用英文" }
+          & $iscc "/DAppVer=$ver" installer/wensuo.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Move-Item out/WenSuo-Windows-Setup.exe "${{ matrix.asset }}"
 
-      - name: 打包（Mac）
+      # Mac：做成 .dmg，打开后把“文索”拖进“应用程序”即可
+      - name: 做安装包（Mac）
         if: runner.os == 'macOS'
         run: |
-          mkdir -p "pkg/${{ matrix.asset }}"
-          ditto dist/文索.app "pkg/${{ matrix.asset }}/文索.app"
-          cp 使用说明.md "pkg/${{ matrix.asset }}/"
-          ditto -c -k --sequesterRsrc --keepParent "pkg/${{ matrix.asset }}" "${{ matrix.asset }}.zip"
+          mkdir -p dmg
+          ditto dist/文索.app dmg/文索.app
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "文索" -srcfolder dmg -ov -format UDZO "${{ matrix.asset }}"
 
       - name: 上传编译结果
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
-          path: ${{ matrix.asset }}.zip
+          path: ${{ matrix.asset }}
           retention-days: 30
 
   release:
@@ -111,5 +120,7 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.zip
+          files: |
+            dist/*.exe
+            dist/*.dmg
           generate_release_notes: true
