@@ -298,6 +298,7 @@ def main():
     filter_watch_tests(tmp)
     content_tests(tmp)
     storage_tests(tmp)
+    agent_tests(tmp)
 
     section("5. 输出（复制文件 + Excel 清单 + 压缩包）")
     rows_all = d.get_many(d.all_ids("ext:jpg;png;pdf"))
@@ -488,6 +489,113 @@ def multi_model_tests(tmp, url, P_DS):
     bp = {r["provider"]: r for r in u.by_provider("month")}
     check("按模型汇总本月用量", "q1" in bp and bp["q1"]["n"] == 2 and "cl" in bp, list(bp))
     ai.set_usage_path(os.path.join(tmp, "usage.db"))
+
+
+def agent_tests(tmp):
+    """命令行 / MCP：给其他程序用的只读查询接口。"""
+    import agent
+    section("4f. 给 AI 助手用的命令行和 MCP（只读）")
+    ad = os.path.join(tmp, "agent_data")
+    os.makedirs(ad, exist_ok=True)
+    sp = os.path.join(ad, "settings.json")
+
+    def put(**kw):
+        s = dict(config.DEFAULTS, roots=["x"], index_dir=tmp)   # 索引放在别处（设置里的“索引存储”）
+        s.update(kw)
+        with open(sp, "w", encoding="utf-8") as f:
+            json.dump(s, f, ensure_ascii=False)
+
+    put()
+    r = agent.Reader(ad)
+    try:
+        r.search("证书")
+        check("默认关闭：未打开开关时拒绝查询", False)
+    except agent.AgentError as e:
+        check("默认关闭：未打开开关时拒绝查询", "允许其他程序查询" in str(e), e)
+    put(agent_enabled=True)
+    res = r.search("证书", limit=10)
+    names = sorted(x["name"] for x in res["results"])
+    check("搜索：名称和内容一起搜", {"IMG_0001.jpg", "图片 1.jpg", "图片 2.png"} <= set(names), names)
+    check("搜索范围：只搜内容", sorted(x["name"] for x in r.search("证书", scope="content")["results"])
+          == ["IMG_0001.jpg", "图片 1.jpg", "图片 2.png"])
+    check("搜索结果带摘要和编号", all(x["id"] and x["path"] for x in res["results"])
+          and any(x.get("snippet") for x in res["results"]))
+    one = [x for x in res["results"] if x["name"] == "图片 1.jpg"][0]
+    check("摘要打码（身份证号）", "110105198203154512" not in json.dumps(res, ensure_ascii=False))
+    full = r.read(one["id"], max_chars=100000)
+    check("按编号读取全文", "王建国" in full["text"] and full["how_read"].startswith("本地 OCR"), full)
+    check("读取时打码", "[身份证号]" in full["text"] and "110105198203154512" not in full["text"])
+    check("按完整路径读取", r.read(one["path"])["id"] == one["id"])
+    part = r.read(one["id"], max_chars=5)
+    check("分段读取（next_offset）", len(part["text"]) == 5 and part["next_offset"] == 5)
+    check("单次读取不超过设置的上限", len(r.read(one["id"], max_chars=10 ** 9)["text"]) <= 20000)
+    fold = r.search("kind:文件夹 杂项")["results"][0]
+    check("读取文件夹 = 列出里面的项目", "图片 1.jpg" in r.read(fold["id"])["text"])
+    put(agent_enabled=True, agent_mask=False)
+    check("可以关闭打码", "110105198203154512" in r.read(one["id"], max_chars=100000)["text"])
+    put(agent_enabled=True)
+    st = r.stats()
+    check("索引概况", st["files_and_folders"] > 15 and st["roots"] == ["x"], st)
+    try:
+        r.search("size:abc")
+        check("语法错误给出提示", False)
+    except agent.AgentError as e:
+        check("语法错误给出提示", "语法" in str(e))
+    try:
+        r.db.conn.execute("DELETE FROM files")
+        check("以只读方式打开索引（无法写入）", False)
+    except Exception as e:
+        check("以只读方式打开索引（无法写入）", "readonly" in str(e).lower(), e)
+    log = agent.read_log(ad)
+    check("每次查询都有记录（含被拒绝的）", len(log) >= 10 and any(x.get("error") for x in log), len(log))
+
+    # 真正的子进程：命令行和 MCP（标准输入 / 输出）
+    env = dict(os.environ, WENSUO_DATA=ad, PYTHONIOENCODING="utf-8")
+    cli = [sys.executable, os.path.join(ROOT, "cli.py")]
+    out = subprocess.run(cli + ["search", "证书", "--json"], env=env, capture_output=True, timeout=60)
+    js = json.loads(out.stdout.decode("utf-8"))
+    check("命令行 search --json", out.returncode == 0 and js["total"] == res["total"], out.stderr[-300:])
+    out = subprocess.run(cli + ["search", "证书"], env=env, capture_output=True, timeout=60)
+    check("命令行 普通文字输出", "共 %d 个结果" % res["total"] in out.stdout.decode("utf-8"))
+    out = subprocess.run([sys.executable, os.path.join(ROOT, "app.py"), "stats", "--json"], env=env,
+                         capture_output=True, timeout=60)
+    check("主程序带参数运行 = 命令行（Mac 版用）", out.returncode == 0 and "files_and_folders" in out.stdout.decode("utf-8"),
+          out.stderr[-300:])
+    msgs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "测试助手"}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+         "params": {"name": "search_files", "arguments": {"query": "年终考核"}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "read_file", "arguments": {"id": 999999}}},
+        {"jsonrpc": "2.0", "id": 5, "method": "nope"},
+    ]
+    inp = "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in msgs).encode("utf-8")
+    out = subprocess.run(cli + ["mcp"], env=env, input=inp, capture_output=True, timeout=60)
+    rep = {m["id"]: m for m in map(json.loads, out.stdout.decode("utf-8").splitlines())}
+    check("MCP：握手", rep[1]["result"]["serverInfo"]["name"] == "wensuo"
+          and rep[1]["result"]["protocolVersion"] == "2025-06-18", rep.get(1))
+    check("MCP：通知不回复，其余每条都有回复", sorted(rep) == [1, 2, 3, 4, 5], sorted(rep))
+    check("MCP：三个只读工具", sorted(t["name"] for t in rep[2]["result"]["tools"]) ==
+          ["index_stats", "read_file", "search_files"]
+          and all(t["annotations"]["readOnlyHint"] for t in rep[2]["result"]["tools"]))
+    sc = rep[3]["result"]["structuredContent"]
+    check("MCP：搜索", not rep[3]["result"]["isError"] and [x["name"] for x in sc["results"]] == ["扫描0032.pdf"], sc)
+    check("MCP：出错时返回 isError，而不是中断", rep[4]["result"]["isError"] is True)
+    check("MCP：未知方法返回错误码", rep[5]["error"]["code"] == -32601)
+    check("MCP：记录来自哪个助手", any(x["client"] == "测试助手" for x in agent.read_log(ad)))
+    put(agent_enabled=False)
+    out = subprocess.run(cli + ["mcp"], env=env, input=json.dumps(msgs[3]).encode() + b"\n",
+                         capture_output=True, timeout=60)
+    check("MCP：关掉开关后立刻拒绝", json.loads(out.stdout)["result"]["isError"] is True)
+    sn = agent.setup_snippets(["/opt/文索/wensuo-cli", "--x"])
+    cfg = json.loads(sn["generic_json"])["mcpServers"]["wensuo"]
+    check("接入配置：通用 MCP JSON", cfg == {"command": "/opt/文索/wensuo-cli", "args": ["--x", "mcp"]}, cfg)
+    check("接入配置：Claude Code / Codex 命令", sn["claude_code"].startswith("claude mcp add --scope user wensuo -- ")
+          and sn["codex"].endswith(" mcp") and "[mcp_servers.wensuo]" in sn["codex_toml"])
+    with open(os.path.join(ROOT, "skills", "wensuo", "SKILL.md"), encoding="utf-8") as f:
+        check("仓库里的 SKILL.md 与程序生成的一致", f.read() == agent.skill_md())
 
 
 def storage_tests(tmp):

@@ -77,6 +77,34 @@ jobs:
           --collect-all webview
           --icon assets/icon.icns --add-data "webui:webui" app.py
 
+      # Windows 主程序没有控制台窗口，不能当命令行用；另做一个小的命令行程序 wensuo-cli.exe 放在同一文件夹
+      - name: 编译命令行（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --console --name wensuo-cli --contents-directory _cli --exclude-module cv2 --exclude-module numpy --exclude-module fitz --exclude-module pymupdf --exclude-module docx --exclude-module pptx --exclude-module openpyxl --exclude-module xlrd --exclude-module olefile --exclude-module win32com --exclude-module pythoncom --exclude-module PIL --exclude-module rapidocr_onnxruntime --exclude-module onnxruntime --exclude-module webview --exclude-module anthropic --exclude-module watchdog --exclude-module tkinter --distpath build/cli-dist cli.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -Path build/cli-dist/wensuo-cli/* -Destination dist/WenSuo -Recurse -Force
+
+      # 编译好的程序能当命令行和 MCP 服务用（用临时数据文件夹，不往安装包里写东西）
+      - name: 检查命令行和 MCP
+        shell: bash
+        env:
+          WENSUO_DATA: ${{ runner.temp }}/ws-check
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then CLI="dist/WenSuo/wensuo-cli.exe"; else CLI="dist/文索.app/Contents/MacOS/文索"; fi
+          out=$("$CLI" stats 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q "允许其他程序查询"
+          python -c "import json,os; os.makedirs(os.environ['WENSUO_DATA'], exist_ok=True); p=os.path.join(os.environ['WENSUO_DATA'],'settings.json'); json.dump({'agent_enabled': True}, open(p,'w'))"
+          out=$("$CLI" stats 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q "还没有建立索引"
+          rep=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | "$CLI" mcp)
+          echo "$rep" | head -c 400
+          echo "$rep" | grep -q '"name": "wensuo"'
+          echo "$rep" | grep -q '"search_files"'
+
       # Windows：用 Inno Setup 做成安装程序（Setup.exe），带开始菜单、桌面快捷方式和卸载
       - name: 做安装程序（Windows）
         if: runner.os == 'Windows'

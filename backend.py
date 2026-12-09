@@ -787,6 +787,39 @@ class Backend:
         except Exception as e:
             return {"error": "%s：%s" % (type(e).__name__, e)}
 
+    # ================= 接入 AI 助手（命令行 / MCP） =================
+    def agent_info(self):
+        import agent
+        log = []
+        for r in agent.read_log(self.data_dir, 100):
+            a = r.get("args") or {}
+            what = a.get("query") if r.get("tool") == "search" else a.get("ref", "")
+            log.append({"time": time.strftime("%m-%d %H:%M:%S", time.localtime(r.get("t", 0))),
+                        "client": r.get("client", ""), "tool": {"search": "搜索", "read": "读取",
+                                                                 "stats": "概况"}.get(r.get("tool"), r.get("tool")),
+                        "what": what or "", "n": r.get("n"), "error": r.get("error", "")})
+        return {"snippets": agent.setup_snippets(), "log": log, "skill": agent.skill_md(agent.setup_snippets()["command"])}
+
+    def agent_save_skill(self, folder=None):
+        """把 Skill 存成 wensuo/SKILL.md（默认放到桌面），再由用户导入或复制到 AI 助手的 skills 文件夹。"""
+        import agent
+        folder = folder or os.path.join(os.path.expanduser("~"), "Desktop")
+        if not os.path.isdir(folder):
+            return {"error": "文件夹不存在：%s" % folder}
+        d = os.path.join(folder, "wensuo")
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, "SKILL.md")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(agent.skill_md(agent.setup_snippets()["command"]))
+        return {"ok": True, "path": p, "dir": d}
+
+    def agent_clear_log(self):
+        import agent
+        p = os.path.join(self.data_dir, agent.LOG_NAME)
+        if os.path.exists(p):
+            os.remove(p)              # 只删文索自己的查询记录
+        return {"ok": True}
+
     def usage_summary(self):
         u = ai.usage()
         if not u:
@@ -823,6 +856,7 @@ class Bridge:
         "ai_plan", "ai_run", "review_list", "roots_info", "roots_set", "roots_add", "roots_remove",
         "pick_folder", "pick_save", "settings_get", "settings_save", "provider_new", "provider_test",
         "usage_summary", "index_storage", "index_compact", "index_move",
+        "agent_info", "agent_save_skill", "agent_clear_log",
     }
 
     def __init__(self, backend):

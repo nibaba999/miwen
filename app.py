@@ -9,8 +9,6 @@
 import os
 import sys
 
-import backend
-
 
 def resource_dir():
     """打包后资源在临时解压目录里；源码运行时就在本文件旁边。"""
@@ -19,6 +17,11 @@ def resource_dir():
 
 
 def main():
+    if len(sys.argv) > 1:
+        import agent
+        if sys.argv[1] in agent.COMMANDS or sys.argv[1] in ("-h", "--help"):
+            sys.exit(agent.main(sys.argv[1:]))    # 带参数运行 = 命令行（Mac 上 .app 里的主程序也能这样用）
+    import backend
     import webview
     b = backend.Backend()
     import pathlib

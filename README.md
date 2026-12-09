@@ -9,14 +9,14 @@
 ![OCR](https://img.shields.io/badge/OCR-100%25%20%E6%9C%AC%E5%9C%B0-00a870)
 ![许可证](https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-AGPL--3.0-f5a623)
 ![Python](https://img.shields.io/badge/Python-3.11-3776ab?logo=python&logoColor=white)
-![测试](https://img.shields.io/badge/%E8%87%AA%E5%8A%A8%E5%8C%96%E6%B5%8B%E8%AF%95-290%20%E9%A1%B9%E5%85%A8%E7%BB%BF-7b4dff)
+![测试](https://img.shields.io/badge/%E8%87%AA%E5%8A%A8%E5%8C%96%E6%B5%8B%E8%AF%95-320%20%E9%A1%B9%E5%85%A8%E7%BB%BF-7b4dff)
 
 <h3>你的文件，你一喊它就到。</h3>
 
 像 Everything 一样快，但它还**认字**：Word、Excel、PPT、PDF 里的字，<br>
 连手机拍的照片、扫描件里的字，统统搜得到。全程在你电脑上完成，一个字节都不往外跑。
 
-[⬇️ 下载](#️-下载安装) · [✨ 功能](#-它能干啥) · [🔒 隐私](#-隐私三不原则) · [📖 使用说明](使用说明.md) · [🙏 致敬 Everything](#-先感谢-everything) · [🤖 Vibe coding](#-一个-vibe-coding-作品) · [🤝 一起开发](#-一起来开发)
+[⬇️ 下载](#️-下载安装) · [✨ 功能](#-它能干啥) · [🔌 接入 AI 助手](#-让-ai-助手也能用文索) · [🔒 隐私](#-隐私三不原则) · [📖 使用说明](使用说明.md) · [🙏 致敬 Everything](#-先感谢-everything) · [🤖 Vibe coding](#-一个-vibe-coding-作品) · [🤝 一起开发](#-一起来开发)
 
 </div>
 
@@ -48,6 +48,7 @@
 | 🗂 | **AI 整理** | 给 `IMG_2031.jpg` 起个人话标题，顺手认出类型、人名、日期，修正 OCR 错字 |
 | 👀 | **实时监控** | 新建、改名、删除文件，几秒内索引就跟上，不用手动刷新 |
 | 🪶 | **索引很小** | 文字压缩保存、只存一份：10 万个文件约 300MB，还能一键搬到别的磁盘 |
+| 🔌 | **接入 AI 助手** | Claude Code、Codex、WorkBuddy、DeepSeek Harness 等可以通过 MCP / 命令行只读查询，默认关闭 |
 | 🔒 | **只读不改** | 从不移动、改名、修改、删除你的任何文件，“输出”永远是复制 |
 
 **认得的格式**：Word（docx / doc / wps / rtf）· Excel（xlsx / xls / et / csv）· PPT · PDF（含扫描版）· 图片（jpg / png / bmp / tif / webp）· WPS / LibreOffice 开放文档 · 网页 · 字幕和歌词 · Markdown · JSON / XML / YAML · 各种代码文件……其他任何文件都能按名字搜到。
@@ -71,6 +72,25 @@ AI 是**可选的**：不配置 AI，全部搜索功能照样能用。想用的�
 > DeepSeek · 通义千问 · Kimi · 智谱 · 豆包 · 文心 · 混元 · 硅基流动 · OpenAI · Claude · Gemini · 本机 Ollama（完全离线）· 任何 OpenAI 兼容接口
 
 可以同时配好几个，一个挂了自动换下一个；按天、按月设上限，**钱包不会被悄悄掏空**。
+
+## 🔌 让 AI 助手也能用文索
+
+Claude Code、Codex、WorkBuddy、DeepSeek Harness……现在的 AI 助手很能干，可它们不知道你电脑里有什么。文索可以给它们当“眼睛”：
+
+> **你**：帮我找一下和云帆物业签的那份租赁合同，租期到什么时候？<br>
+> **AI 助手**：（用文索搜“租赁合同 云帆”→ 读取合同全文）找到了，在 `我的文件/合同/2025 办公室租赁合同.docx`，租期到 2027 年 2 月……
+
+| 接入方式 | 适合 | 怎么接 |
+|---|---|---|
+| **MCP** | Claude Code、Codex、WorkBuddy、DeepSeek Harness 等支持 MCP 的助手 | 设置 → AI 助手，复制对应的那一段 |
+| **Skill** | 支持 Skills（`SKILL.md`）的助手 | 设置 → AI 助手 →「保存到桌面」，再导入 |
+| **命令行** | 任何能执行命令的程序和脚本 | `wensuo-cli search 合同 --json` |
+
+- 🔐 **默认关闭**：要在设置里打开“允许其他程序查询”才能用，关掉立刻生效。
+- 👁 **只读**：只能搜索和读取索引里的文字，不能修改、移动、删除任何文件。
+- 🙈 **自动打码**：返回前隐藏身份证号、手机号、银行卡号等（可关）。
+- 📝 **有记录**：哪个助手、什么时候、查了什么，设置页里都看得到。
+- ⚠️ 注意：AI 助手读到的内容，会发给它所用的大模型。
 
 ## 🏎 跑个分
 
@@ -161,7 +181,7 @@ voidtools 的 Everything 让无数人第一次知道：找文件原来可以**�
 **我的几点体会：**
 
 1. 🗣 **会把问题说清楚，就能做出工具。** 我发现真正难的是想清楚“我到底要什么”，而不是语法。
-2. ✅ **测试是安全带。** AI 写得快，也会写错；有 290 项测试兜底，我每次大改都敢下手。
+2. ✅ **测试是安全带。** AI 写得快，也会写错；有 320 项测试兜底，我每次大改都敢下手。
 3. 📂 **一定要用真文件试。** 测试全绿不代表真好用：一份旧版 .doc 读出一堆乱码，就是我拿自己的真实文件试出来的，后来才有了文索自己的 Word 97 解析器。
 4. 📏 **用数字说话。** “感觉有点大”变成“35MB → 3.2MB”，“感觉有点慢”变成“105 毫秒”，AI 才知道往哪儿优化，我也才知道它到底改好了没有。
 5. 🧑‍✈️ **方向盘在人手里。** AI 负责写，我负责判断“这是不是我要的”。
@@ -178,6 +198,7 @@ voidtools 的 Everything 让无数人第一次知道：找文件原来可以**�
   - 🐧 Linux 版
   - ⚡ Windows 上对接 Everything 的 SDK，让文件名索引直接借它的力
   - 📑 更多格式：邮件（.eml / .msg）、电子书（.epub）、压缩包里的文件
+  - 🔌 给 Claude Code、Codex、DeepSeek Harness 等做一键安装的插件包
   - 🔏 代码签名和正式发布流程
 
 ### 🛠 开发环境
@@ -187,7 +208,7 @@ python3.11 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python app.py                  # 运行桌面版
 python devserver.py            # 或在浏览器里打开界面：http://127.0.0.1:8765/
-python tests/run_tests.py      # 290 项全功能自动化测试（用本地假 AI 服务器，不碰真实服务）
+python tests/run_tests.py      # 320 项全功能自动化测试（用本地假 AI 服务器，不碰真实服务）
 ```
 
 每次推送到 `main`，GitHub Actions 会在 Windows、Apple 芯片 Mac、Intel 芯片 Mac 上跑完测试并编译安装包；推送 `v*` 标签时自动发布到 Releases。
@@ -199,6 +220,8 @@ python tests/run_tests.py      # 290 项全功能自动化测试（用本地假 
 |---|---|
 | `app.py` | 桌面窗口入口 |
 | `backend.py` | 界面调用的所有后台接口 |
+| `agent.py` / `cli.py` | 给 AI 助手用的只读命令行和 MCP 服务 |
+| `skills/wensuo/` | 通用 Skill（SKILL.md） |
 | `indexer.py` | 扫描文件夹、并行读取 / OCR、增量更新 |
 | `extractors.py` | 各种格式取文字、本地 OCR、Word 97 解析 |
 | `db.py` | 索引数据库：压缩存储、全文检索、摘要 |

@@ -9,14 +9,14 @@
 ![OCR](https://img.shields.io/badge/OCR-100%25%20offline-00a870)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-f5a623)
 ![Python](https://img.shields.io/badge/Python-3.11-3776ab?logo=python&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-290%20passing-7b4dff)
+![Tests](https://img.shields.io/badge/tests-320%20passing-7b4dff)
 
 <h3>Your files come when you call them.</h3>
 
 Fast like Everything, except it can also **read**: text inside Word, Excel, PowerPoint and PDF,<br>
 and even text in phone photos and scanned pages. Everything happens on your machine; not a single byte leaves it.
 
-[⬇️ Download](#️-download) · [✨ Features](#-what-it-does) · [🔒 Privacy](#-privacy-the-three-nevers) · [🙏 Everything](#-first-thank-you-everything) · [🤖 Vibe coding](#-a-vibe-coding-project) · [🤝 Contribute](#-build-it-with-me)
+[⬇️ Download](#️-download) · [✨ Features](#-what-it-does) · [🔌 AI assistants](#-let-your-ai-assistant-use-it-too) · [🔒 Privacy](#-privacy-the-three-nevers) · [🙏 Everything](#-first-thank-you-everything) · [🤖 Vibe coding](#-a-vibe-coding-project) · [🤝 Contribute](#-build-it-with-me)
 
 </div>
 
@@ -50,6 +50,7 @@ and even text in phone photos and scanned pages. Everything happens on your mach
 | 🗂 | **AI tidy-up** | Turns `IMG_2031.jpg` into a human-readable title; spots document type, people and dates; fixes OCR typos |
 | 👀 | **Live updates** | Create, rename or delete a file and the index catches up within seconds |
 | 🪶 | **Tiny index** | Text is compressed and stored once: about 300 MB for 100k files, and you can move it to another disk in one click |
+| 🔌 | **Works with AI assistants** | Claude Code, Codex, WorkBuddy, DeepSeek Harness and others can search it read-only over MCP or the command line. Off by default |
 | 🔒 | **Read-only** | Never moves, renames, edits or deletes your files. “Export” always means copy |
 
 **Formats it reads**: Word (docx / doc / wps / rtf) · Excel (xlsx / xls / et / csv) · PowerPoint · PDF (scanned too) · images (jpg / png / bmp / tif / webp) · OpenDocument · HTML · subtitles and lyrics · Markdown · JSON / XML / YAML · source code… Every other file is still findable by name.
@@ -73,6 +74,25 @@ AI is **optional**: every search feature works without it. If you do want it, br
 > OpenAI · Claude · Gemini · DeepSeek · Qwen · Kimi · Zhipu GLM · Doubao · ERNIE · Hunyuan · SiliconFlow · local Ollama (fully offline) · any OpenAI-compatible API
 
 Configure several and it falls back automatically when one fails. Set daily and monthly caps, so **your wallet never gets a surprise**.
+
+## 🔌 Let your AI assistant use it too
+
+Claude Code, Codex, WorkBuddy, DeepSeek Harness… today's AI assistants are smart, but they can't see what's on your computer. WenSuo can be their eyes:
+
+> **You**: Find the lease we signed with Yunfan Property. When does it end?<br>
+> **Assistant**: (searches WenSuo for “lease Yunfan”, reads the full contract) Found it: `我的文件/合同/2025 办公室租赁合同.docx`. The lease runs until February 2027…
+
+| How | For | Setup |
+|---|---|---|
+| **MCP** | Claude Code, Codex, WorkBuddy, DeepSeek Harness and any MCP-capable assistant | Settings → AI assistants, copy the matching snippet |
+| **Skill** | Assistants that support Skills (`SKILL.md`) | Settings → AI assistants → “Save to Desktop”, then import |
+| **Command line** | Any program or script | `wensuo-cli search contract --json` |
+
+- 🔐 **Off by default**: turn on “Allow other programs to search” in Settings. Turning it off takes effect immediately.
+- 👁 **Read-only**: assistants can only search and read the indexed text. They can't edit, move or delete anything.
+- 🙈 **Masking**: ID numbers, phone numbers, bank cards and so on are hidden before results go out (optional).
+- 📝 **Logged**: see which assistant searched what, and when, in Settings.
+- ⚠️ Note: whatever the assistant reads is sent to the model it uses.
 
 ## 🏎 Benchmarks
 
@@ -157,7 +177,7 @@ WenSuo is my **vibe coding** experiment. I didn't write the code line by line. I
 **What I learned:**
 
 1. 🗣 **If you can describe the problem, you can build the tool.** I found the hard part is knowing what you want, not the syntax.
-2. ✅ **Tests are the seatbelt.** AI writes fast and sometimes wrong. With 290 tests behind me, big changes stopped being scary.
+2. ✅ **Tests are the seatbelt.** AI writes fast and sometimes wrong. With 320 tests behind me, big changes stopped being scary.
 3. 📂 **Try it on real files.** Green tests don't mean it works in practice. An old .doc that came out as garbage only turned up when I tried my own real files, and that's why WenSuo now has its own Word 97 parser.
 4. 📏 **Talk in numbers.** “Feels big” became “35 MB → 3.2 MB”; “feels slow” became “105 ms”. Numbers tell the AI where to optimize, and tell me whether it actually got better.
 5. 🧑‍✈️ **I keep the steering wheel.** The AI writes the code; I decide whether it's what I actually wanted.
@@ -174,6 +194,7 @@ WenSuo is young, and **I'd love other authors to join me**, whether you're a sea
   - 🐧 Linux support
   - ⚡ Using the Everything SDK on Windows to speed up file-name indexing
   - 📑 More formats: email (.eml / .msg), e-books (.epub), files inside archives
+  - 🔌 One-click plugin packages for Claude Code, Codex, DeepSeek Harness and others
   - 🔏 Code signing and a proper release process
 
 ### 🛠 Dev setup
@@ -183,7 +204,7 @@ python3.11 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python app.py                  # desktop app
 python devserver.py            # or open the UI in a browser: http://127.0.0.1:8765/
-python tests/run_tests.py      # 290 end-to-end tests (uses a local fake AI server, never real services)
+python tests/run_tests.py      # 320 end-to-end tests (uses a local fake AI server, never real services)
 ```
 
 Every push to `main` makes GitHub Actions test and build on Windows, Apple-silicon macOS and Intel macOS. Pushing a `v*` tag publishes a Release.

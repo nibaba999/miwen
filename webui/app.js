@@ -768,7 +768,7 @@ async function pageSettings(opt = {}) {
     S.cfgMeta.usage = (await api("usage_summary")) || {};
   }
   const el = $("#page-settings");
-  const tabs = [["general", "常规"], ["filter", "过滤"], ["ai", "AI 模型"], ["limit", "限额与用量"]];
+  const tabs = [["general", "常规"], ["filter", "过滤"], ["ai", "AI 模型"], ["limit", "限额与用量"], ["agent", "AI 助手"]];
   el.innerHTML = `<div class="page-head"><h1>设置</h1></div>
     <div class="tabs">${tabs.map(([k, t]) => `<button data-tab="${k}" class="${S.settingsTab === k ? "on" : ""}">${t}</button>`).join("")}</div>
     <div class="page-body" id="set-body"></div>
@@ -778,7 +778,7 @@ async function pageSettings(opt = {}) {
   $("#set-save").onclick = saveSettings;
   $("#set-reset").onclick = () => { S.dirty = false; S.cfg = null; pageSettings(); };
   const body = $("#set-body");
-  ({ general: setGeneral, filter: setFilter, ai: setAI, limit: setLimit })[S.settingsTab](body);
+  ({ general: setGeneral, filter: setFilter, ai: setAI, limit: setLimit, agent: setAgent })[S.settingsTab](body);
   bindFields(body);
 }
 
@@ -1016,6 +1016,58 @@ function setLimit(body) {
     <div class="card"><div class="card-h"><h3>最近调用记录</h3><span class="sub">最近 200 次</span></div><div class="card-b" style="max-height:420px;overflow:auto">${(u.recent || []).length ? `<table class="table"><tr><th>时间</th><th>模型</th><th>任务</th><th>输入</th><th>输出</th><th>花费</th><th>结果</th></tr>
       ${u.recent.map((x) => `<tr><td class="muted">${esc(x.time)}</td><td>${esc(x.name)}</td><td>${esc(x.task)}</td><td>${fmtNum(x.tin)}</td><td>${fmtNum(x.tout)}</td><td>${x.cost.toFixed(4)}</td>
         <td>${x.ok ? '<span class="pill ok">成功</span>' : `<span class="pill error" title="${esc(x.err)}">失败</span> <span class="muted small">${esc(x.err.slice(0, 40))}</span>`}</td></tr>`).join("")}</table>` : `<div class="muted small">还没有调用记录</div>`}</div></div></div>`;
+}
+
+// ---------- 接入 AI 助手（命令行 / MCP / Skill） ----------
+const AGENT_TOOLS = [
+  ["claude_code", "Claude Code", "在终端里运行这一行即可："],
+  ["codex", "Codex", "在终端里运行这一行；或者把下面一段加到 ~/.codex/config.toml："],
+  ["generic_json", "WorkBuddy、DeepSeek Harness 等（通用 MCP 配置）", "在该工具的 MCP 设置里添加服务器，或把这段合并进它的 mcp.json（具体位置以该工具的说明为准）："],
+];
+
+function setAgent(body) {
+  body.innerHTML = `<div class="stack" style="max-width:900px">
+    <div class="notice">${icon("info", "s")}<div>让 Claude Code、Codex、WorkBuddy、DeepSeek Harness 等 AI 助手也能用文索查你的文件。
+      它们通过<b>命令行</b>或 <b>MCP</b> 调用文索，<b>只能搜索和读取索引里的文字</b>，不能修改、移动或删除任何文件。
+      注意：AI 助手读到的内容会发给它所用的大模型。</div></div>
+    <div class="card"><div class="card-h"><h3>开关</h3></div><div class="card-b">
+      ${fieldHtml(["agent_enabled", "bool", "允许其他程序查询", "默认关闭。关闭并保存后，所有查询立刻被拒绝"])}
+      ${fieldHtml(["agent_mask", "bool", "返回前隐藏身份证号、手机号、银行卡号、邮箱、座机号", ""])}
+      <div class="grid2" style="margin-top:8px">${fieldHtml(["agent_max_chars", "int", "一次最多读取多少字", "长文档会分段读取"])}</div></div></div>
+    <div class="card"><div class="card-h"><h3>接入方法</h3><span class="sub">复制后粘贴到对应工具里</span></div><div class="card-b" id="agentSetup"><span class="muted small">正在读取…</span></div></div>
+    <div class="card"><div class="card-h"><h3>Skill（使用说明书）</h3><span class="sub">告诉 AI 什么时候该用文索、怎么写搜索语句</span>
+      <div class="r"><button class="btn sm" id="skillCopy">复制内容</button><button class="btn primary sm" id="skillSave">保存到桌面</button></div></div>
+      <div class="card-b"><div class="hint">保存后桌面上会有一个 wensuo 文件夹（里面是 SKILL.md）。WorkBuddy 等可以直接导入；Claude Code 放到 ~/.claude/skills/ 下，Codex 放到 ~/.codex/skills/ 下。
+        只装 Skill 也能用（AI 会通过命令行调用文索）；和 MCP 一起装效果最好。</div></div></div>
+    <div class="card"><div class="card-h"><h3>查询记录</h3><span class="sub">最近 100 次</span><div class="r"><button class="btn ghost sm" id="agentLogClear">清空记录</button></div></div>
+      <div class="card-b" id="agentLog" style="max-height:380px;overflow:auto"></div></div></div>`;
+  renderAgent();
+}
+
+async function renderAgent() {
+  const box = $("#agentSetup");
+  if (!box) return;
+  const r = await api("agent_info");
+  if (r.error) { box.innerHTML = `<div class="muted small">${esc(r.error)}</div>`; return; }
+  const sn = r.snippets;
+  const block = (key) => `<div class="row" style="gap:8px;align-items:flex-start;margin:6px 0 12px">
+    <pre class="codebox selectable">${esc(sn[key])}</pre><button class="btn sm" data-copy="${key}">复制</button></div>`;
+  box.innerHTML = AGENT_TOOLS.map(([k, name, how]) => `<div><b>${esc(name)}</b>
+      <div class="muted small">${esc(how)}</div>${block(k)}${k === "codex" ? block("codex_toml") : ""}</div>`).join("")
+    + `<div><b>命令行</b><div class="muted small">任何能执行命令的程序都可以直接调用。可以先在终端里试一下：</div>${block("try")}</div>`;
+  $$("[data-copy]", box).forEach((b) => (b.onclick = () => copyText(sn[b.dataset.copy])));
+  $("#skillCopy").onclick = () => copyText(r.skill);
+  $("#skillSave").onclick = async () => {
+    const x = await api("agent_save_skill");
+    if (x.error) return toast(x.error, "err", 5000);
+    toast("已保存：" + x.path, "ok", 4000);
+    api("open_any", x.dir);
+  };
+  $("#agentLogClear").onclick = async () => { await api("agent_clear_log"); renderAgent(); };
+  $("#agentLog").innerHTML = r.log.length ? `<table class="table"><tr><th>时间</th><th>来自</th><th>操作</th><th>内容</th><th>结果</th></tr>
+    ${r.log.map((x) => `<tr><td class="muted">${esc(x.time)}</td><td>${esc(x.client)}</td><td>${esc(x.tool)}</td><td>${esc(String(x.what))}</td>
+      <td>${x.error ? `<span class="pill error" title="${esc(x.error)}">被拒绝或出错</span>` : x.n != null ? `${fmtNum(x.n)} 个结果` : '<span class="pill ok">成功</span>'}</td></tr>`).join("")}</table>`
+    : `<div class="muted small">还没有其他程序查询过</div>`;
 }
 
 async function saveSettings() {

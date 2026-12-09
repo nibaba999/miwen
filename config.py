@@ -34,6 +34,9 @@ DEFAULTS = {
     "ai_batch_max": 500,         # 一次批量整理最多处理多少个文件
     "ai_max_chars": 3000,        # 每个文件最多发送给 AI 的字数
     "ai_mask_sensitive": True,   # 发送前隐藏身份证号、手机号、银行卡号等
+    "agent_enabled": False,      # 允许其他程序（AI 助手）通过命令行 / MCP 只读查询索引
+    "agent_mask": True,          # 返回给其他程序前隐藏身份证号、手机号、银行卡号等
+    "agent_max_chars": 20000,    # 其他程序一次最多读取多少字的文件内容
 }
 
 
@@ -64,8 +67,8 @@ def data_dir():
         return d
 
 
-def _path():
-    return os.path.join(data_dir(), "settings.json")
+def _path(d=None):
+    return os.path.join(d or data_dir(), "settings.json")
 
 
 OLD_NAME_ONLY = {".json;.xml;.html;.htm;.log;.js;.css;.py;.java;.c;.cpp;.h;.sql;.ini;.cfg;.yaml;.yml",
@@ -97,10 +100,10 @@ def migrate(s):
     return s
 
 
-def load():
+def load(d=None):
     s = json.loads(json.dumps(DEFAULTS))   # 深拷贝，避免改动默认值
     try:
-        with open(_path(), encoding="utf-8") as f:
+        with open(_path(d), encoding="utf-8") as f:
             s.update(json.load(f))
     except (OSError, ValueError):
         pass
