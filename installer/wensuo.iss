@@ -28,6 +28,10 @@ OutputBaseFilename=WenSuo-Windows-Setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+WizardSizePercent=110
+SetupIconFile=..\assets\icon.ico
+WizardImageFile=wizard-164.bmp,wizard-246.bmp,wizard-328.bmp
+WizardSmallImageFile=wizard-small-58.bmp,wizard-small-87.bmp,wizard-small-116.bmp
 CloseApplications=yes
 
 [Languages]
@@ -36,6 +40,12 @@ Name: "zh"; MessagesFile: "ChineseSimplified.isl"
 #else
 Name: "en"; MessagesFile: "compiler:Default.isl"
 #endif
+
+[Messages]
+WelcomeLabel1=欢迎安装文索
+WelcomeLabel2=文索是一个本地文件搜索工具：边打字边出结果，Word、Excel、PPT、PDF 里的字，连照片和扫描件里的字都能搜到。%n%n全部在你的电脑上完成，不上传任何文件，也从不修改你的文件。%n%n点“下一步”开始安装 [name/ver]。
+FinishedHeadingLabel=文索装好啦
+FinishedLabel=打开文索，在“索引文件夹”里加上想搜的文件夹，泡杯茶回来就能用了。%n%n可以从开始菜单或桌面图标打开文索。
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"

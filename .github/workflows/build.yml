@@ -65,7 +65,7 @@ jobs:
           --hidden-import win32com.client --hidden-import pythoncom
           --hidden-import anthropic --hidden-import olefile --collect-submodules watchdog
           --collect-all webview --collect-all clr_loader --hidden-import clr
-          --add-data "webui;webui" app.py
+          --icon assets/icon.ico --add-data "webui;webui" app.py
 
       - name: 编译（Mac）
         if: runner.os == 'macOS'
@@ -75,7 +75,7 @@ jobs:
           --collect-all rapidocr_onnxruntime
           --hidden-import anthropic --hidden-import olefile --collect-submodules watchdog
           --collect-all webview
-          --add-data "webui:webui" app.py
+          --icon assets/icon.icns --add-data "webui:webui" app.py
 
       # Windows：用 Inno Setup 做成安装程序（Setup.exe），带开始菜单、桌面快捷方式和卸载
       - name: 做安装程序（Windows）

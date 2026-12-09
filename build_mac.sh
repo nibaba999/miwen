@@ -11,6 +11,6 @@ fi
 .venv/bin/pyinstaller --noconfirm --clean --windowed --name 文索 \
   --osx-bundle-identifier com.wensuo.indexer \
   --collect-all rapidocr_onnxruntime --hidden-import anthropic --collect-submodules watchdog \
-  --collect-all webview --add-data "webui:webui" app.py
+  --collect-all webview --icon assets/icon.icns --add-data "webui:webui" app.py
 echo
 echo "完成：dist/文索.app （可拖到“应用程序”文件夹）"
