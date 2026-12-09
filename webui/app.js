@@ -112,16 +112,24 @@ async function pickSave(name) {
 }
 
 // ================= 全局状态 =================
+function loadScope() {
+  try { const v = localStorage.getItem("wensuo.scope"); return ["all", "name", "content"].includes(v) ? v : "all"; } catch (e) { return "all"; }
+}
 const S = {
   page: "search", st: { stats: {}, roots: [], models: {}, usage_today: {} },
   isMac: navigator.platform.toLowerCase().includes("mac"),
-  search: { q: "", kind: "", time: "", review: false, sort: "auto", desc: null, scope: "all" },
+  search: { q: "", kind: "", time: "", review: false, sort: "auto", desc: null, scope: loadScope() },
   lastTyping: 0, views: {}, cfg: null, cfgMeta: null, settingsTab: "general", dirty: false,
 };
 const KINDS = [["", "全部"], ["文档", "文档"], ["表格", "表格"], ["PDF", "PDF"], ["图片", "图片"], ["演示", "演示"], ["文本", "文本"], ["文件夹", "文件夹"], ["其他", "其他"]];
 const TIMES = [["", "时间不限"], ["week", "本周"], ["month", "本月"], ["30d", "最近 30 天"], ["90d", "最近 3 个月"], ["year", "今年"]];
 const SORTS = [["auto", "按相关度"], ["mtime", "最近修改"], ["name", "按名称"], ["size", "按大小"]];
-const SCOPES = [["all", "名称和内容"], ["name", "只搜名称"], ["content", "只搜内容"]];
+const SCOPES = [["all", "全部", "名称和文件里的文字一起搜"], ["name", "文件名", "只搜文件名、文件夹名和别名"], ["content", "内容", "只搜文件里的文字（含图片、扫描件识别出的字）"]];
+const SCOPE_HINT = {
+  all: "搜文件名或文件里的文字，图片和扫描件里的字也能搜到",
+  name: "只搜文件名、文件夹名和别名",
+  content: "只搜文件里的文字，图片和扫描件里的字也能搜到",
+};
 const opts = (list, cur) => list.map(([v, t]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(t)}</option>`).join("");
 const MOD = () => (S.isMac ? "⌘" : "Ctrl+");
 
@@ -358,8 +366,9 @@ function pageSearch(opt = {}) {
     el.dataset.built = 1;
     el.innerHTML = `<div class="search-top">
         <div class="sbox">${icon("search", "l")}
-          <input id="q" placeholder="搜文件名或文件里的文字，图片和扫描件里的字也能搜到" autocomplete="off" spellcheck="false">
+          <input id="q" placeholder="${SCOPE_HINT[S.search.scope]}" autocomplete="off" spellcheck="false">
           <span class="kbd">${MOD()}F</span>
+          <div class="seg" id="f-scope" role="radiogroup" aria-label="搜索范围"></div>
           <button class="btn ai" id="to-ai" title="用一句话描述，让 AI 帮你找">${icon("spark", "s")}交给 AI 找</button>
         </div>
         <div class="filters" id="filters"></div>
@@ -376,6 +385,7 @@ function pageSearch(opt = {}) {
       else if (e.key === "Escape") { q.value = ""; S.search.q = ""; doSearch(); }
     });
     $("#to-ai").onclick = () => go("ai", { q: q.value });
+    renderScope();
     renderFilters();
   }
   if (opt.q !== undefined) { $("#q").value = opt.q; S.search.q = opt.q; }
@@ -390,15 +400,25 @@ function renderFilters() {
     + `<span class="gap"></span><select class="input" id="f-time">${opts(TIMES, s.time)}</select>
       <button class="chip warn ${s.review ? "on" : ""}" id="f-review">${icon("alert", "s")}只看需复核</button>
       <span class="spacer"></span>
-      <select class="input" id="f-scope">${opts(SCOPES, s.scope)}</select>
       <select class="input" id="f-sort">${opts(SORTS, s.sort)}</select>
       <button class="btn ghost sm" id="f-help">${icon("help", "s")}高级语法</button>`;
   $$("#filters [data-kind]").forEach((b) => (b.onclick = () => { s.kind = b.dataset.kind; renderFilters(); doSearch(); }));
   $("#f-time").onchange = (e) => { s.time = e.target.value; doSearch(); };
-  $("#f-scope").onchange = (e) => { s.scope = e.target.value; doSearch(); };
   $("#f-sort").onchange = (e) => { s.sort = e.target.value; s.desc = s.sort === "mtime" || s.sort === "size" ? true : null; doSearch(); };
   $("#f-review").onclick = () => { s.review = !s.review; renderFilters(); doSearch(); };
   $("#f-help").onclick = showSyntax;
+}
+
+function renderScope() {
+  const s = S.search;
+  $("#f-scope").innerHTML = SCOPES.map(([v, t, tip]) =>
+    `<button role="radio" aria-checked="${s.scope === v}" class="${s.scope === v ? "on" : ""}" data-scope="${v}" title="${esc(tip)}">${t}</button>`).join("");
+  $$("#f-scope [data-scope]").forEach((b) => (b.onclick = () => {
+    s.scope = b.dataset.scope;
+    try { localStorage.setItem("wensuo.scope", s.scope); } catch (e) { /* 存不了就只在本次有效 */ }
+    $("#q").placeholder = SCOPE_HINT[s.scope];
+    renderScope(); doSearch(); $("#q").focus();
+  }));
 }
 
 let searchSeq = 0;
