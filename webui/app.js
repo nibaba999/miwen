@@ -1,0 +1,1117 @@
+/* 文索 · 界面逻辑。所有数据都通过 api() 向本机后台（backend.py）获取，不连接任何外部网站。 */
+"use strict";
+
+// ================= 小工具 =================
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const icon = (n, cls = "") => `<svg class="i ${cls}"><use href="#i-${n}"/></svg>`;
+const fmtNum = (n) => Number(n || 0).toLocaleString("zh-CN");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function hl(text, terms) {
+  text = String(text ?? "");
+  const ts = (terms || []).filter((t) => t && t.length).sort((a, b) => b.length - a.length);
+  if (!ts.length) return esc(text);
+  const re = new RegExp("(" + ts.map(reEsc).join("|") + ")", "gi");
+  return text.split(re).map((p, i) => (i % 2 ? `<mark>${esc(p)}</mark>` : esc(p))).join("");
+}
+
+function debounce(fn, ms) {
+  let t;
+  return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+}
+
+function api(name, ...args) {
+  if (window.WS_DEV) {
+    return fetch("/api/call", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, args }) }).then((r) => r.json());
+  }
+  return window.pywebview.api.call(name, args);
+}
+
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); }
+  catch (e) {
+    const ta = document.createElement("textarea");
+    ta.value = t; document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); } catch (e2) { /* 忽略 */ }
+    ta.remove();
+  }
+  toast("已复制：" + (t.length > 60 ? t.slice(0, 60) + "…" : t), "ok");
+}
+
+// ================= 提示与弹窗 =================
+function toast(msg, type = "info", ms = 2600) {
+  const el = document.createElement("div");
+  el.className = "toast " + type;
+  el.innerHTML = icon(type === "ok" ? "ok" : type === "err" ? "alert" : "info") + `<span>${esc(msg)}</span>`;
+  $("#toasts").appendChild(el);
+  setTimeout(() => el.remove(), ms);
+}
+
+function modal({ title, body = "", buttons = [{ text: "知道了", cls: "primary", value: true }], wide = false, onMount }) {
+  return new Promise((resolve) => {
+    const m = document.createElement("div");
+    m.className = "mask";
+    m.innerHTML = `<div class="modal ${wide ? "wide" : ""}">
+      <div class="mh"><h3>${esc(title)}</h3><button class="btn ghost icon x" data-v="__close">${icon("x")}</button></div>
+      <div class="mb">${body}</div>
+      <div class="mf">${buttons.map((b, i) => `<button class="btn ${b.cls || ""}" data-i="${i}">${esc(b.text)}</button>`).join("")}</div></div>`;
+    document.body.appendChild(m);
+    const close = (v) => { m.remove(); document.removeEventListener("keydown", onKey, true); resolve(v); };
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.stopPropagation(); close(null); }
+    };
+    document.addEventListener("keydown", onKey, true);
+    m.addEventListener("mousedown", (e) => { if (e.target === m) close(null); });
+    $(".x", m).onclick = () => close(null);
+    $$(".mf .btn", m).forEach((b) => {
+      b.onclick = async () => {
+        const spec = buttons[+b.dataset.i];
+        if (spec.handler) {
+          const r = await spec.handler(m);
+          if (r === false) return;
+          close(r === undefined ? spec.value : r);
+        } else close(spec.value);
+      };
+    });
+    if (onMount) onMount(m, close);
+    const f = $("input,textarea", m);
+    if (f) setTimeout(() => f.focus(), 30);
+  });
+}
+
+const confirmBox = (title, text, ok = "确定", cls = "primary") =>
+  modal({ title, body: `<div>${text}</div>`, buttons: [{ text: "取消", value: false }, { text: ok, cls, value: true }] });
+
+async function askPath(title, def = "", hint = "") {
+  let val = def;
+  const r = await modal({
+    title, body: `<label class="field"><span>完整路径</span><input class="input" id="pp" value="${esc(def)}"><small>${esc(hint)}</small></label>`,
+    buttons: [{ text: "取消", value: null }, { text: "确定", cls: "primary", handler: (m) => (val = $("#pp", m).value.trim()) || false }],
+  });
+  return r ? val : null;
+}
+
+async function pickFolder(title = "选择文件夹") {
+  if (S.st.has_window) {
+    const r = await api("pick_folder");
+    return r && r.path;
+  }
+  return askPath(title, "", "请输入文件夹的完整路径");
+}
+
+async function pickSave(name) {
+  if (S.st.has_window) {
+    const r = await api("pick_save", name);
+    return r && r.path;
+  }
+  return askPath("保存 Excel 清单", (S.st.desktop || "") + S.st.sep + name);
+}
+
+// ================= 全局状态 =================
+const S = {
+  page: "search", st: { stats: {}, roots: [], models: {}, usage_today: {} },
+  isMac: navigator.platform.toLowerCase().includes("mac"),
+  search: { q: "", kind: "", time: "", review: false, sort: "auto", desc: null, scope: "all" },
+  lastTyping: 0, views: {}, cfg: null, cfgMeta: null, settingsTab: "general", dirty: false,
+};
+const KINDS = [["", "全部"], ["文档", "文档"], ["表格", "表格"], ["PDF", "PDF"], ["图片", "图片"], ["演示", "演示"], ["文本", "文本"], ["文件夹", "文件夹"], ["其他", "其他"]];
+const TIMES = [["", "时间不限"], ["week", "本周"], ["month", "本月"], ["30d", "最近 30 天"], ["90d", "最近 3 个月"], ["year", "今年"]];
+const SORTS = [["auto", "按相关度"], ["mtime", "最近修改"], ["name", "按名称"], ["size", "按大小"]];
+const SCOPES = [["all", "名称和内容"], ["name", "只搜名称"], ["content", "只搜内容"]];
+const opts = (list, cur) => list.map(([v, t]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(t)}</option>`).join("");
+const MOD = () => (S.isMac ? "⌘" : "Ctrl+");
+
+function kindIcon(r) {
+  const k = r.kind || "其他";
+  const m = { 文档: icon("file"), 表格: icon("table"), 图片: icon("image"), 演示: icon("slides"), 文本: icon("file"), 文件夹: icon("folder") };
+  const inner = m[k] || (k === "PDF" ? "PDF" : esc((r.ext || "?").slice(0, 4).toUpperCase()));
+  return `<div class="ficon k-${esc(k)}">${inner}</div>`;
+}
+
+// ================= 文件列表 + 详情（各页面共用） =================
+class ListView {
+  constructor(root, o = {}) {
+    this.o = o;
+    this.rows = []; this.terms = []; this.sel = null; this.shown = 0; this.detailId = null;
+    root.innerHTML = `<div class="split"><div class="results"><div class="res-head"></div><div class="res-list"></div></div>
+      <div class="detail hidden"><div class="scroll"></div></div></div>`;
+    this.root = root;
+    this.head = $(".res-head", root);
+    this.list = $(".res-list", root);
+    this.detail = $(".detail", root);
+    this.list.addEventListener("scroll", () => {
+      if (this.list.scrollTop + this.list.clientHeight > this.list.scrollHeight - 300) this.renderMore();
+    });
+    this.list.addEventListener("click", (e) => this.onClick(e));
+    this.list.addEventListener("dblclick", (e) => {
+      const it = e.target.closest(".item");
+      if (it && !e.target.closest(".acts")) this.openFile(+it.dataset.id);
+    });
+    this.loadDetail = debounce((id) => this._loadDetail(id), 60);
+  }
+
+  setHead(html) { this.head.innerHTML = html; }
+
+  setRows(rows, terms = [], keepSel = false) {
+    const prev = this.sel;
+    this.rows = rows || []; this.terms = terms || [];
+    this.list.innerHTML = ""; this.shown = 0;
+    this.renderMore();
+    const still = keepSel && prev != null && this.rows.some((r) => r.id === prev);
+    if (still) this.select(prev, false, true);
+    else { this.sel = null; this.hideDetail(); }
+    if (!this.rows.length && this.o.empty) this.list.innerHTML = this.o.empty();
+  }
+
+  itemHtml(r) {
+    const t2 = [];
+    if (r.type && r.type !== r.kind) t2.push(`<span class="tag ai">${esc(r.type)}</span>`);
+    if (r.people) t2.push(`<span class="tag blue">${esc(r.people)}</span>`);
+    if (r.reason) t2.push(`<span class="reason">✦ ${esc(r.reason)}</span>`);
+    else if (r.snip) t2.push(`<span class="snip">${hl(r.snip, this.terms)}</span>`);
+    else t2.push(`<span class="folder" title="${esc(r.folder)}">‎${esc(r.folder)}</span>`);
+    const pill = r.status_cls && r.status_cls !== "text" ? `<span class="pill ${r.status_cls}">${esc(r.status)}</span>` : "";
+    const removeBtn = this.o.removable ? `<button class="btn sm" data-a="remove" title="移出材料篮">${icon("x", "s")}</button>` : "";
+    const basketBtn = !this.o.removable && r.kind !== "文件夹"
+      ? `<button class="btn sm ${r.in_basket ? "in-basket" : ""}" data-a="basket" title="${r.in_basket ? "已在材料篮" : "加入材料篮"}">${icon(r.in_basket ? "check" : "basket", "s")}</button>` : "";
+    return `<div class="item ${r.reason ? "reasoned" : ""} ${this.sel === r.id ? "sel" : ""}" data-id="${r.id}">
+      ${kindIcon(r)}
+      <div class="mid"><div class="t1"><span class="title">${hl(r.title, this.terms)}</span>${r.renamed ? `<span class="orig">${hl(r.name, this.terms)}</span>` : ""}</div>
+      <div class="t2">${t2.join("")}</div></div>
+      <div class="right"><span class="meta">${esc(r.mtime_h ? r.mtime_h.slice(0, 10) : "")}${r.size_h ? " · " + esc(r.size_h) : ""}</span>${pill}</div>
+      <div class="acts"><button class="btn sm" data-a="open" title="打开">${icon("open", "s")}</button>
+      <button class="btn sm" data-a="reveal" title="打开所在文件夹">${icon("locate", "s")}</button>${basketBtn}${removeBtn}</div></div>`;
+  }
+
+  renderMore() {
+    if (this.shown >= this.rows.length) return;
+    const next = this.rows.slice(this.shown, this.shown + 150);
+    this.list.insertAdjacentHTML("beforeend", next.map((r) => this.itemHtml(r)).join(""));
+    this.shown += next.length;
+  }
+
+  async onClick(e) {
+    const it = e.target.closest(".item");
+    if (!it) return;
+    const id = +it.dataset.id;
+    const a = e.target.closest("[data-a]");
+    if (a) {
+      e.stopPropagation();
+      const act = a.dataset.a;
+      if (act === "open") this.openFile(id);
+      else if (act === "reveal") this.openFile(id, "reveal");
+      else if (act === "basket") await this.toggleBasket(id);
+      else if (act === "remove") { await api("basket_remove", [id]); this.o.onRemove && this.o.onRemove(id); refreshState(); }
+      return;
+    }
+    this.select(id);
+  }
+
+  select(id, scroll = true, keepDetailScroll = false) {
+    this.sel = id;
+    $$(".item.sel", this.list).forEach((x) => x.classList.remove("sel"));
+    const el = $(`.item[data-id="${id}"]`, this.list);
+    if (el) { el.classList.add("sel"); if (scroll) el.scrollIntoView({ block: "nearest" }); }
+    if (!this.o.noDetail) this.loadDetail(id, keepDetailScroll);
+  }
+
+  move(d) {
+    if (!this.rows.length) return;
+    let i = this.rows.findIndex((r) => r.id === this.sel);
+    i = i < 0 ? 0 : Math.max(0, Math.min(this.rows.length - 1, i + d));
+    while (i >= this.shown) this.renderMore();
+    this.select(this.rows[i].id);
+  }
+
+  async openFile(id, how = "open") {
+    const r = await api("open", id, how);
+    if (r.error) toast(r.error, "err");
+  }
+
+  async toggleBasket(id) {
+    const r = this.rows.find((x) => x.id === id);
+    if (!r) return;
+    if (r.in_basket) { await api("basket_remove", [id]); r.in_basket = false; toast("已移出材料篮"); }
+    else { await api("basket_add", [id]); r.in_basket = true; toast("已加入材料篮", "ok"); }
+    const el = $(`.item[data-id="${id}"]`, this.list);
+    if (el) el.outerHTML = this.itemHtml(r);
+    if (this.detailId === id) this._loadDetail(id, true);
+    refreshState();
+  }
+
+  hideDetail() { this.detail.classList.add("hidden"); this.detailId = null; }
+
+  async _loadDetail(id, keepScroll = false) {
+    const d = await api("detail", id, this.terms);
+    if (this.sel !== id) return;
+    if (d.error) { this.hideDetail(); return; }
+    const row = this.rows.find((x) => x.id === id);
+    if (row) d.reason = row.reason;
+    const sc = $(".scroll", this.detail);
+    const top = sc.scrollTop;
+    this.detailId = id;
+    this.detail.classList.remove("hidden");
+    sc.innerHTML = this.detailHtml(d);
+    this.bindDetail(d);
+    if (keepScroll) sc.scrollTop = top;
+    else {
+      sc.scrollTop = 0;
+      const m = $(".textview mark", sc);
+      if (m) {
+        m.classList.add("cur");
+        const y = m.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+        if (y > sc.clientHeight - 60) sc.scrollTop = y - sc.clientHeight / 2;
+      }
+    }
+  }
+
+  detailHtml(d) {
+    const kv = [];
+    kv.push(["类型", esc(d.type ? `${d.type}（${d.kind}）` : d.kind)]);
+    if (d.people) kv.push(["人员", esc(d.people)]);
+    if (d.date) kv.push(["日期", esc(d.date)]);
+    if (d.size_h) kv.push(["大小", esc(d.size_h)]);
+    kv.push(["修改时间", esc(d.mtime_h)]);
+    kv.push(["读取方式", esc(d.method) + (d.status_cls === "review" ? ` <span class="pill review">需复核</span>` : "")]);
+    if (d.note && d.status_cls !== "error") kv.push(["说明", esc(d.note)]);
+    if (d.remark) kv.push(["备注", esc(d.remark)]);
+    const ai = d.ai_title ? `<div class="ai-box"><div class="h">${icon("spark", "s")}AI 整理结果</div>
+        ${d.summary ? `<div>${esc(d.summary)}</div>` : ""}${d.keywords ? `<div class="muted small" style="margin-top:4px">关键词：${esc(d.keywords)}</div>` : ""}
+        ${d.fixes ? `<div class="muted small">识别更正：${esc(d.fixes)}</div>` : ""}</div>` : "";
+    const reason = d.reason ? `<div class="ai-box"><div class="h">${icon("spark", "s")}AI 判断</div><div>${esc(d.reason)}</div></div>` : "";
+    const text = d.text ? `<div class="textview selectable">${hl(d.text, this.terms)}</div>`
+      : `<div class="textview empty">${esc(d.empty_reason || "没有内容")}</div>`;
+    const quick = S.isMac ? `<button class="btn" data-d="quicklook" title="快速查看（空格）">${icon("eye", "s")}快速查看</button>` : "";
+    const basket = d.kind !== "文件夹" ? `<button class="btn ${d.in_basket ? "in-basket" : ""}" data-d="basket">${icon(d.in_basket ? "check" : "basket", "s")}${d.in_basket ? "已在材料篮" : "加入材料篮"}</button>` : "";
+    const aiBtn = d.kind !== "文件夹" && d.text ? `<button class="btn" data-d="ai" title="让 AI 修正识别错字、判断类型和人员、生成标题">${icon("spark", "s")}AI 整理</button>` : "";
+    return `${d.thumb ? `<div class="thumb"><img src="${d.thumb}" alt=""></div>` : ""}
+      <h2 class="selectable">${hl(d.title, this.terms)}</h2>${d.renamed ? `<div class="orig">原文件名：${esc(d.name)}</div>` : ""}
+      <div class="path" data-d="copy" title="点击复制完整路径">${icon("copy", "s")}<span>${esc(d.path)}</span></div>
+      ${!d.exists ? `<div class="notice warn" style="margin-top:10px">${icon("alert", "s")}<div>文件当前找不到（可能已移动，或所在 U 盘 / 网络盘未连接）。</div></div>` : ""}
+      <div class="acts"><button class="btn primary" data-d="open">${icon("open", "s")}打开</button>
+        <button class="btn" data-d="reveal">${icon("locate", "s")}所在位置</button>${quick}${basket}${aiBtn}
+        <button class="btn" data-d="edit">${icon("edit", "s")}别名 / 备注</button></div>
+      <div class="edit-box" hidden>
+        <label class="field"><span>别名（只存在索引里，原文件名不变；搜别名也能找到）</span><input class="input" data-e="alias" value="${esc(d.alias)}" placeholder="例如：张三_身份证复印件"></label>
+        <label class="field"><span>备注</span><input class="input" data-e="remark" value="${esc(d.remark)}" placeholder="例如：原件在档案柜第 3 层"></label>
+        <label class="switch"><input type="checkbox" data-e="review" ${d.review ? "checked" : ""}><span class="tg"></span><span class="lb">标记为“需复核”</span></label>
+        <div class="row"><span class="spacer"></span><button class="btn sm" data-d="cancel">取消</button><button class="btn sm primary" data-d="save">保存</button></div>
+      </div>
+      ${reason}${ai}
+      <dl class="kv">${kv.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
+      <div class="section-t">${d.kind === "文件夹" ? "文件夹内容" : "文件里的文字"}${this.terms.length && d.text ? `<span class="tag">${$$("mark", (() => { const x = document.createElement("div"); x.innerHTML = hl(d.text, this.terms); return x; })()).length} 处命中</span>` : ""}</div>
+      ${text}`;
+  }
+
+  bindDetail(d) {
+    const sc = $(".scroll", this.detail);
+    $$("[data-d]", sc).forEach((b) => {
+      b.onclick = async () => {
+        const a = b.dataset.d;
+        if (a === "open" || a === "reveal" || a === "quicklook") this.openFile(d.id, a);
+        else if (a === "copy") copyText(d.path);
+        else if (a === "basket") await this.toggleBasket(d.id);
+        else if (a === "edit") { const eb = $(".edit-box", sc); eb.hidden = !eb.hidden; if (!eb.hidden) $("input", eb).focus(); }
+        else if (a === "cancel") $(".edit-box", sc).hidden = true;
+        else if (a === "save") {
+          await api("set_user", d.id, $('[data-e="alias"]', sc).value, $('[data-e="remark"]', sc).value, $('[data-e="review"]', sc).checked);
+          toast("已保存", "ok");
+          await this.refreshRow(d.id);
+          refreshState();
+        } else if (a === "ai") aiOrganize("ids", [d.id]);
+      };
+    });
+  }
+
+  async refreshRow(id) {
+    const d = await api("detail", id, this.terms);
+    const i = this.rows.findIndex((x) => x.id === id);
+    if (i >= 0 && !d.error) {
+      const keep = this.rows[i].reason;
+      this.rows[i] = Object.assign({}, this.rows[i], d, { reason: keep, text: undefined, thumb: undefined });
+      const el = $(`.item[data-id="${id}"]`, this.list);
+      if (el) el.outerHTML = this.itemHtml(this.rows[i]);
+    }
+    if (this.sel === id) this._loadDetail(id, true);
+  }
+
+  current() { return this.rows.find((r) => r.id === this.sel); }
+}
+
+// ================= 页面切换 =================
+function go(page, opt = {}) {
+  S.page = page;
+  $$("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.page === page));
+  $$(".page").forEach((p) => p.classList.toggle("on", p.id === "page-" + page));
+  const fn = { search: pageSearch, ai: pageAI, basket: pageBasket, organize: pageOrganize, folders: pageFolders, settings: pageSettings }[page];
+  fn(opt);
+}
+
+// ================= 搜索页 =================
+function pageSearch(opt = {}) {
+  const el = $("#page-search");
+  if (!el.dataset.built) {
+    el.dataset.built = 1;
+    el.innerHTML = `<div class="search-top">
+        <div class="sbox">${icon("search", "l")}
+          <input id="q" placeholder="搜文件名或文件里的文字，图片和扫描件里的字也能搜到" autocomplete="off" spellcheck="false">
+          <span class="kbd">${MOD()}F</span>
+          <button class="btn ai" id="to-ai" title="用一句话描述，让 AI 帮你找">${icon("spark", "s")}交给 AI 找</button>
+        </div>
+        <div class="filters" id="filters"></div>
+      </div>
+      <div id="search-body" style="flex:1;display:flex;flex-direction:column;min-height:0"></div>`;
+    const q = $("#q");
+    const run = debounce(() => doSearch(), 140);
+    q.addEventListener("input", () => { S.search.q = q.value; S.lastTyping = Date.now(); run(); });
+    q.addEventListener("keydown", (e) => {
+      const v = S.views.search;
+      if (e.key === "ArrowDown" && v) { e.preventDefault(); v.move(v.sel == null ? 0 : 1); q.blur(); }
+      else if (e.key === "Enter" && v && v.sel != null) { e.preventDefault(); v.openFile(v.sel, (e.metaKey || e.ctrlKey) ? "reveal" : "open"); }
+      else if (e.key === "Enter" && v && v.rows.length) { e.preventDefault(); v.move(0); }
+      else if (e.key === "Escape") { q.value = ""; S.search.q = ""; doSearch(); }
+    });
+    $("#to-ai").onclick = () => go("ai", { q: q.value });
+    renderFilters();
+  }
+  if (opt.q !== undefined) { $("#q").value = opt.q; S.search.q = opt.q; }
+  if (opt.review !== undefined) { S.search.review = opt.review; renderFilters(); }
+  doSearch(true);
+  setTimeout(() => $("#q").focus(), 30);
+}
+
+function renderFilters() {
+  const s = S.search;
+  $("#filters").innerHTML = KINDS.map(([v, t]) => `<button class="chip ${s.kind === v ? "on" : ""}" data-kind="${v}">${t}</button>`).join("")
+    + `<span class="gap"></span><select class="input" id="f-time">${opts(TIMES, s.time)}</select>
+      <button class="chip warn ${s.review ? "on" : ""}" id="f-review">${icon("alert", "s")}只看需复核</button>
+      <span class="spacer"></span>
+      <select class="input" id="f-scope">${opts(SCOPES, s.scope)}</select>
+      <select class="input" id="f-sort">${opts(SORTS, s.sort)}</select>
+      <button class="btn ghost sm" id="f-help">${icon("help", "s")}高级语法</button>`;
+  $$("#filters [data-kind]").forEach((b) => (b.onclick = () => { s.kind = b.dataset.kind; renderFilters(); doSearch(); }));
+  $("#f-time").onchange = (e) => { s.time = e.target.value; doSearch(); };
+  $("#f-scope").onchange = (e) => { s.scope = e.target.value; doSearch(); };
+  $("#f-sort").onchange = (e) => { s.sort = e.target.value; s.desc = s.sort === "mtime" || s.sort === "size" ? true : null; doSearch(); };
+  $("#f-review").onclick = () => { s.review = !s.review; renderFilters(); doSearch(); };
+  $("#f-help").onclick = showSyntax;
+}
+
+let searchSeq = 0;
+async function doSearch(keepSel = false) {
+  const s = S.search;
+  const body = $("#search-body");
+  const filtering = s.q.trim() || s.kind || s.time || s.review;
+  if (!filtering) { S.views.search = null; renderHome(body); return; }
+  if (!S.views.search) {
+    S.views.search = new ListView(body, { empty: () => `<div class="empty"><div class="ill">${icon("search")}</div><h3>没有找到</h3>
+      <p>换个关键词试试，或者用“交给 AI 找”描述你要的文件。<br>只记得大概内容时，可以搜文件里的一两个词。</p>
+      <button class="btn ai" onclick="go('ai',{q:$('#q').value})">${icon("spark", "s")}交给 AI 找</button></div>` });
+  }
+  const seq = ++searchSeq;
+  const r = await api("search", s);
+  if (seq !== searchSeq) return;
+  const v = S.views.search;
+  if (r.error) { v.setHead(`<span style="color:var(--red)">${esc(r.error)}</span><span class="spacer"></span><button class="btn ghost sm" onclick="showSyntax()">查看语法</button>`); v.setRows([], []); return; }
+  const more = r.total > r.rows.length ? `（显示前 ${fmtNum(r.rows.length)} 个）` : "";
+  v.setHead(`找到 <b>${fmtNum(r.total)}</b> 个${more}<span>· ${r.ms} 毫秒</span><span class="spacer"></span>
+    ${r.total ? `<button class="btn ghost sm" id="s-addall">${icon("basket", "s")}全部加入材料篮</button>
+    <button class="btn ghost sm" id="s-list">${icon("excel", "s")}导出清单</button>` : ""}`);
+  v.setRows(r.rows, r.terms, keepSel);
+  const add = $("#s-addall");
+  if (add) add.onclick = async () => {
+    if (r.total > 200 && !(await confirmBox("加入材料篮", `将把 ${fmtNum(r.total)} 个结果（不含文件夹）全部加入材料篮，继续吗？`, "加入"))) return;
+    const x = await api("basket_add_search", s);
+    toast(`已加入 ${x.added} 个，材料篮共 ${x.count} 个`, "ok");
+    refreshState(); doSearch(true);
+  };
+  const lst = $("#s-list");
+  if (lst) lst.onclick = async () => {
+    const p = await pickSave(`文件清单_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    if (!p) return;
+    const x = await api("export_list", Object.assign({ path: p }, s));
+    if (x.error) toast(x.error, "err");
+    else if (await modal({ title: "已导出清单", body: `共 ${x.count} 行，已保存到：<br><span class="muted selectable">${esc(x.path)}</span>`,
+      buttons: [{ text: "好", value: false }, { text: "打开", cls: "primary", value: true }] })) api("open_any", x.path);
+  };
+}
+
+async function renderHome(body) {
+  const st = S.st;
+  if (st.first_run) {
+    body.innerHTML = `<div class="empty" style="flex:1"><div class="ill">${icon("folder")}</div><h3>欢迎使用文索</h3>
+      <p>先告诉我要检索哪些文件夹，比如“文稿”“桌面”、工作资料盘、项目文件夹。<br>文索只读取文件内容建立索引，<b>不会移动、改名或修改任何文件</b>。</p>
+      <button class="btn primary lg" id="home-add">${icon("plus", "s")}添加文件夹</button></div>`;
+    $("#home-add").onclick = addRoot;
+    return;
+  }
+  const s = st.stats || {};
+  const examples = [
+    ["张三 合同", "同时包含两个词（图片里的字也算）"], ["发票|收据 !草稿", "“或者”与“排除”"],
+    ["*.pdf 报价", "所有 PDF 中提到“报价”的"], ["ext:xlsx 预算", "只看 Excel 表格"],
+    ["path:2025", "某个文件夹里的"], ["dm:本周", "本周改过的文件"],
+  ];
+  body.innerHTML = `<div class="home">
+    <div class="stats">
+      <div class="stat"><div class="v">${fmtNum(s.n - (s.dirs || 0))}</div><div class="l">${icon("file", "s")}已索引文件</div></div>
+      <div class="stat"><div class="v blue">${fmtNum(s.content)}</div><div class="l">${icon("search", "s")}可搜内容</div></div>
+      <div class="stat"><div class="v">${fmtNum(s.ocr)}</div><div class="l">${icon("image", "s")}图片 / 扫描件已识别</div></div>
+      <div class="stat click" id="h-rev"><div class="v orange">${fmtNum(s.rev)}</div><div class="l">${icon("alert", "s")}需复核</div></div>
+      <div class="stat click" id="h-ai"><div class="v ai">${fmtNum(s.ai)}</div><div class="l">${icon("spark", "s")}已 AI 整理</div></div>
+    </div>
+    <div class="section-t" style="margin-top:22px">试试这样搜</div>
+    <div class="tips">${examples.map(([q, d]) => `<div class="tip" data-q="${esc(q)}"><div class="q">${icon("search", "s")}<code>${esc(q)}</code></div><div class="d">${esc(d)}</div></div>`).join("")}
+      <div class="tip" data-ai="1"><div class="q">${icon("spark", "s")}<span style="color:var(--ai)">找一下去年签的那份租房合同</span></div><div class="d">记不清名字？用一句话描述，交给 AI 找</div></div></div>
+    <div class="section-t" style="margin-top:22px">最近更新的文件</div>
+    <div class="card mini-list" id="recent" style="padding:6px"></div></div>`;
+  $$(".tip[data-q]", body).forEach((t) => (t.onclick = () => { $("#q").value = t.dataset.q; S.search.q = t.dataset.q; doSearch(); }));
+  $(".tip[data-ai]", body).onclick = () => go("ai", { q: "找一下去年签的那份租房合同" });
+  $("#h-rev").onclick = () => go("organize");
+  $("#h-ai").onclick = () => { $("#q").value = "ai:"; S.search.q = "ai:"; doSearch(); };
+  const r = await api("search", { q: "file:", sort: "mtime", desc: true, limit: 8 });
+  const box = $("#recent");
+  if (!box) return;
+  const lv = new ListView(box, { noDetail: true, empty: () => `<div class="muted small" style="padding:14px">还没有文件</div>` });
+  lv.setRows(r.rows || []);
+  lv.head.remove();
+  lv.list.style.padding = "0";
+  lv.list.addEventListener("click", (e) => {
+    const it = e.target.closest(".item");
+    if (it && !e.target.closest(".acts")) lv.openFile(+it.dataset.id);
+  });
+}
+
+async function showSyntax() {
+  const rows = [
+    ["空格", "并且", "张三 合同"], ["|", "或者", "发票|收据"], ["! 或 -", "排除", "合同 !草稿"],
+    ['"…"', "含空格的短语", '"季度 报告"'], ["* ?", "通配符，匹配完整文件名", "*.pdf　图片*"],
+    ["ext:", "扩展名", "ext:pdf;docx"], ["path:", "路径里包含", "path:项目资料"],
+    ["name: / content:", "只搜名称 / 只搜内容", "content:付款方式"], ["kind:", "类别", "kind:图片"],
+    ["file: / folder:", "只要文件 / 只要文件夹", "folder: 2025"], ["size:", "大小", "size:>10mb"],
+    ["dm:", "修改日期", "dm:本周　dm:2025-09　dm:2025-01-01..2025-06-30"], ["review: / ai:", "需复核的 / 已 AI 整理的", "review:"],
+  ];
+  modal({ title: "高级搜索语法", wide: true, body: `<p style="margin-top:0">平时直接输入关键词就够用了。需要更精确时，可以组合下面这些写法：</p>
+    <table class="table syntax">${rows.map(([a, b, c]) => `<tr><td><code>${esc(a)}</code></td><td>${esc(b)}</td><td class="muted">${esc(c)}</td></tr>`).join("")}</table>
+    <p class="muted small">快捷键：${MOD()}F 搜索框 · ↑↓ 选择 · Enter 打开 · ${MOD()}Enter 打开所在位置${S.isMac ? " · 空格 快速查看" : ""} · Esc 清空</p>` });
+}
+
+// ================= AI 找文件 =================
+function pageAI(opt = {}) {
+  const el = $("#page-ai");
+  if (!el.dataset.built) {
+    el.dataset.built = 1;
+    el.innerHTML = `<div class="ai-hero">
+        <h1><span class="spark">${icon("spark")}</span>AI 找文件</h1>
+        <p>记不清文件名也没关系，用一句话描述要找的文件。AI 会把它拆成关键词和同义说法，在本机索引里查找。</p>
+        <div class="ask"><textarea id="ai-q" rows="2" placeholder="例如：找一下我去年签的那份租房合同，好像是扫描件"></textarea>
+          <div class="bar2">
+            <label class="switch"><input type="checkbox" id="ai-rr" checked><span class="tg"></span><span class="lb">AI 精排（更准：会把前 40 个候选的文件名和一小段已脱敏的内容发给 AI）</span></label>
+            <span class="spacer"></span><select class="input" id="ai-kind" style="width:auto;height:30px">${opts(KINDS.map(([v, t]) => [v, v ? t : "所有类型"]), "")}</select>
+            <button class="btn ai" id="ai-go">${icon("spark", "s")}开始查找</button>
+          </div></div>
+        <div class="examples" id="ai-ex">${["去年签的租房合同", "上个月的电费发票", "有张三手机号的那份表格", "项目汇报的 PPT"].map((x) => `<button class="chip">${esc(x)}</button>`).join("")}</div>
+        <div class="row small muted" style="margin-top:12px" id="ai-model"></div>
+      </div>
+      <div id="ai-body" style="flex:1;display:flex;flex-direction:column;min-height:0;margin-top:10px"></div>`;
+    const q = $("#ai-q");
+    q.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); aiFind(); } });
+    $("#ai-go").onclick = aiFind;
+    $$("#ai-ex .chip").forEach((c) => (c.onclick = () => { q.value = c.textContent; aiFind(); }));
+  }
+  const st = S.st;
+  $("#ai-model").innerHTML = st.ai_ready
+    ? `${icon("shield", "s")}<span>理解语句：${esc(st.models.query)}　·　精排：${esc(st.models.rerank)}　·　只发送文字，身份证号、手机号等会先隐藏</span>`
+    : `${icon("alert", "s")}<span>还没有配置 AI 模型。</span><button class="btn sm" onclick="go('settings',{tab:'ai'})">去设置</button>`;
+  if (opt.q) { $("#ai-q").value = opt.q; aiFind(); }
+  else setTimeout(() => $("#ai-q").focus(), 30);
+}
+
+async function aiFind() {
+  const q = $("#ai-q").value.trim();
+  if (!q) return $("#ai-q").focus();
+  const body = $("#ai-body");
+  body.innerHTML = `<div class="loading"><div class="spin"></div>AI 正在理解你的需求…（只发送这句话）</div>`;
+  S.views.ai = null;
+  const rerank = $("#ai-rr").checked;
+  const r = await api("ai_find", { q, rerank, kind: $("#ai-kind").value });
+  if (r.error) {
+    body.innerHTML = `<div class="empty"><div class="ill" style="background:var(--ai-weak);color:var(--ai)">${icon("spark")}</div><h3>${r.need_setup ? "还没有可用的 AI 模型" : "AI 查找失败"}</h3>
+      <p>${esc(r.error)}</p>${r.need_setup ? `<button class="btn primary" onclick="go('settings',{tab:'ai'})">去添加模型</button>` : `<button class="btn" onclick="go('search',{q:$('#ai-q').value})">改用普通搜索</button>`}</div>`;
+    return;
+  }
+  const chips = (a) => a.map((x) => `<span class="tag">${esc(x)}</span>`).join("");
+  let html = `<div class="understood"><span class="lbl">${icon("spark", "s")}AI 理解为</span>`;
+  if (r.fuzzy) html += `<span>严格条件没找到，已放宽为任一词命中：</span>${chips(r.must.concat(r.any))}`;
+  else html += `${r.must.length ? `<span>必须包含</span>${chips(r.must)}` : ""}${r.any.length ? `<span style="margin-left:6px">任一</span>${chips(r.any)}` : ""}`;
+  html += `<span class="spacer"></span><span class="muted small">${esc(r.used || "")}</span></div><div id="ai-list" style="flex:1;display:flex;flex-direction:column;min-height:0"></div>`;
+  body.innerHTML = html;
+  const v = (S.views.ai = new ListView($("#ai-list"), { empty: () => `<div class="empty"><div class="ill">${icon("search")}</div><h3>没有找到相关文件</h3><p>可以换个说法，或者到“搜索”页试试文件里可能出现的词。</p></div>` }));
+  let head = `找到 <b>${fmtNum(r.rows.length)}</b> 个`;
+  if (r.reranked) head = `AI 从 ${r.candidates} 个候选中挑出 <b>${r.rows.length}</b> 个最相关的`;
+  if (r.rerank_error) head += `<span style="color:var(--orange)">（精排失败：${esc(r.rerank_error)}，显示的是关键词结果）</span>`;
+  v.setHead(head + `<span class="spacer"></span>${r.rows.length ? `<button class="btn ghost sm" id="ai-addall">${icon("basket", "s")}全部加入材料篮</button>` : ""}`);
+  v.setRows(r.rows, r.terms);
+  if (r.rows.length) v.select(r.rows[0].id, false);
+  const b = $("#ai-addall");
+  if (b) b.onclick = async () => { const x = await api("basket_add", r.rows.map((x) => x.id)); toast(`已加入 ${x.added} 个`, "ok"); refreshState(); };
+}
+
+// ================= 材料篮 =================
+async function pageBasket() {
+  const el = $("#page-basket");
+  const b = await api("basket_list");
+  el.innerHTML = `<div class="page-head"><h1>材料篮</h1><p>把各处搜到的文件先放进来，再一次性复制到新文件夹、打包或导出清单，适合整理报销、申报、交接、归档等需要汇总提交的材料。原文件始终保持不动。</p></div>
+    <div style="padding:16px 24px 0"><div class="card"><div class="card-b">
+      <div class="grid3" style="grid-template-columns:2fr 1fr 1fr">
+        <label class="field"><span>复制到</span><div class="row"><input class="input" id="bk-dest" value="${esc(b.default_dest)}"><button class="btn" id="bk-pick">选择…</button></div></label>
+        <label class="field"><span>文件命名</span><select class="input" id="bk-naming">${Object.entries(b.namings).map(([k, v]) => `<option value="${k}" ${k === "smart_orig" ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></label>
+        <label class="field"><span>分组（每组一个子文件夹）</span><select class="input" id="bk-group">${Object.entries(b.groups).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select></label>
+      </div>
+      <div class="row wrap">
+        <label class="switch" style="padding:0"><input type="checkbox" id="bk-zip"><span class="tg"></span><span class="lb">同时打包成 zip（方便发送、提交）</span></label>
+        <span class="spacer"></span>
+        <span class="muted small">共 ${b.count} 个文件 · ${esc(b.size_h || "0 B")}</span>
+        <button class="btn danger" id="bk-clear" ${b.count ? "" : "disabled"}>${icon("trash", "s")}清空</button>
+        <button class="btn" id="bk-list" ${b.count ? "" : "disabled"}>${icon("excel", "s")}只导出清单</button>
+        <button class="btn primary" id="bk-go" ${b.count ? "" : "disabled"}>${icon("copy", "s")}复制到文件夹</button>
+      </div></div></div></div>
+    <div id="bk-body" style="flex:1;display:flex;flex-direction:column;min-height:0;margin-top:12px"></div>`;
+  const v = (S.views.basket = new ListView($("#bk-body"), {
+    removable: true, onRemove: () => pageBasket(),
+    empty: () => `<div class="empty"><div class="ill">${icon("basket")}</div><h3>材料篮是空的</h3><p>在搜索结果上点 ${icon("basket", "s")} 按钮，或在文件详情里点“加入材料篮”。</p><button class="btn" onclick="go('search')">去搜索</button></div>`,
+  }));
+  v.setHead(b.count ? `材料篮里有 <b>${b.count}</b> 个文件` : "");
+  v.setRows(b.rows);
+  $("#bk-pick").onclick = async () => {
+    const d = await pickFolder("选择输出位置");
+    if (d) $("#bk-dest").value = d + S.st.sep + "文索输出_" + new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
+  };
+  $("#bk-clear").onclick = async () => { if (await confirmBox("清空材料篮", "只是清空这个清单，不会删除任何文件。", "清空")) { await api("basket_clear"); refreshState(); pageBasket(); } };
+  $("#bk-list").onclick = async () => {
+    const p = await pickSave(`材料清单_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    if (!p) return;
+    const x = await api("export_list", { ids: b.rows.map((r) => r.id), path: p });
+    if (x.error) toast(x.error, "err"); else { toast("清单已保存", "ok"); api("open_any", x.path); }
+  };
+  $("#bk-go").onclick = async () => {
+    const p = { dest: $("#bk-dest").value, naming: $("#bk-naming").value, group: $("#bk-group").value, zip: $("#bk-zip").checked };
+    let r = await api("export", p);
+    if (r.confirm) {
+      if (!(await confirmBox("复制文件", esc(r.confirm), "继续"))) return;
+      r = await api("export", Object.assign(p, { confirm_nonempty: true }));
+    }
+    if (r.error) toast(r.error, "err"); else toast(`开始复制 ${r.count} 个文件…`);
+    refreshState();
+  };
+}
+
+// ================= 整理中心 =================
+async function pageOrganize() {
+  const el = $("#page-organize");
+  const st = S.st, s = st.stats || {};
+  el.innerHTML = `<div class="page-head"><h1>整理中心</h1><p>查看识别情况，处理需要复核的文件，用 AI 批量整理：修正识别错字、判断文件类型和人员、生成好记的标题。</p></div>
+    <div class="page-body"><div class="stack">
+      <div class="stats">
+        <div class="stat"><div class="v">${fmtNum(s.n - (s.dirs || 0))}</div><div class="l">已索引文件</div></div>
+        <div class="stat"><div class="v blue">${fmtNum(s.content)}</div><div class="l">已读取内容</div></div>
+        <div class="stat"><div class="v">${fmtNum(s.ocr)}</div><div class="l">OCR 识别</div></div>
+        <div class="stat"><div class="v orange">${fmtNum(s.rev)}</div><div class="l">需复核</div></div>
+        <div class="stat"><div class="v ai">${fmtNum(s.ai)}</div><div class="l">已 AI 整理</div></div>
+        <div class="stat"><div class="v red">${fmtNum(s.err)}</div><div class="l">读取失败</div></div>
+      </div>
+      <div class="card"><div class="card-h"><h3>AI 批量整理</h3><span class="sub">${st.ai_ready ? "使用：" + esc(st.models.analyze) : "还没有配置 AI 模型"}</span>
+        <div class="r">${st.ai_ready ? "" : `<button class="btn sm" onclick="go('settings',{tab:'ai'})">去设置</button>`}</div></div>
+        <div class="card-b"><div class="row wrap">
+          <button class="btn ai" id="og-rev" ${st.ai_ready && s.rev ? "" : "disabled"}>${icon("spark", "s")}整理需复核的文件（${fmtNum(s.rev)}）</button>
+          <button class="btn" id="og-all" ${st.ai_ready ? "" : "disabled"}>${icon("spark", "s")}整理所有还没整理的文件</button>
+          <span class="spacer"></span><span class="muted small">今天已用：${fmtNum(st.usage_today.calls)} 次 · ${fmtNum(st.usage_today.tokens)} token · 约 ${(st.usage_today.cost || 0).toFixed(2)} 元</span>
+          <button class="btn ghost sm" onclick="go('settings',{tab:'limit'})">用量与限额</button></div>
+          <div class="hint">只发送识别出的文字（每个文件最多 ${esc(S.cfg ? S.cfg.ai_max_chars : 3000)} 字，身份证号、手机号等先隐藏），原始文件和图片不会上传，也不会被修改。</div></div></div>
+      <div class="card"><div class="card-h"><h3>需复核的文件</h3><span class="sub">图片或扫描件识别把握不大、没识别出字，或你手动标记的</span></div>
+        <div class="card-b" style="padding:6px 0 0"><div id="og-list" style="height:440px;display:flex;flex-direction:column"></div></div></div>
+      <div class="card"><div class="card-h"><h3>最近变化</h3><span class="sub">${st.watching ? "实时监控中：文件夹里有新建、修改、删除时会显示在这里" : "实时监控未开启"}</span></div>
+        <div class="card-b feed" id="og-feed"></div></div>
+    </div></div>`;
+  $("#og-rev").onclick = () => aiOrganize("review");
+  $("#og-all").onclick = () => aiOrganize("all");
+  const v = (S.views.organize = new ListView($("#og-list"), {
+    empty: () => `<div class="empty"><div class="ill" style="background:var(--green-weak);color:var(--green)">${icon("check")}</div><h3>没有需要复核的文件</h3><p>识别都很顺利。</p></div>`,
+  }));
+  const r = await api("review_list");
+  $("#og-list").style.height = r.total ? Math.min(520, Math.max(380, 90 + r.total * 60)) + "px" : "240px";
+  v.setHead(r.total ? `共 <b>${r.total}</b> 个。点选文件可在右侧查看识别出的文字，并设置别名、取消复核标记。` : "");
+  v.setRows(r.rows);
+  renderFeed();
+}
+
+async function renderFeed() {
+  const box = $("#og-feed");
+  if (!box) return;
+  const items = await api("activity_list");
+  box.innerHTML = items.length ? items.map((x) => `<div class="f"><span class="tm">${esc(x.time)}</span><span>${
+    x.error ? `<span style="color:var(--red)">出错：${esc(x.error)}</span>` :
+    [x.new && `新增 ${x.new}`, x.updated && `更新 ${x.updated}`, x.removed && `移除 ${x.removed}`].filter(Boolean).join("，")}</span>
+    <span class="muted small" style="margin-left:auto">${esc((x.paths || []).join("、"))}</span></div>`).join("")
+    : `<div class="muted small">暂无变化</div>`;
+}
+
+async function aiOrganize(what, ids) {
+  const p = await api("ai_plan", what, ids || null);
+  if (p.error) {
+    if (p.need_setup) { if (await confirmBox("还没有 AI 模型", esc(p.error), "去设置")) go("settings", { tab: "ai" }); }
+    else toast(p.error, "err");
+    return;
+  }
+  if (!p.count) return toast("没有需要整理的文件");
+  if (what !== "ids" || p.count > 1) {
+    const ok = await confirmBox("AI 整理", `<p style="margin-top:0">将用 <b>${esc(p.model)}</b> 整理 <b>${p.count}</b> 个文件${p.total > p.count ? `（共 ${p.total} 个，本次先处理 ${p.count} 个）` : ""}。</p>
+      <div class="notice">${icon("shield", "s")}<div>只发送识别出的文字，每个文件最多 ${p.max_chars} 字${p.mask ? "，身份证号、手机号等先自动隐藏" : ""}。原始文件不会上传，也不会被修改。</div></div>
+      <p class="small muted">预计最多约 ${fmtNum(Math.ceil(p.est_tokens / 10000))} 万 token。今天已用 ${p.today.calls} 次、${fmtNum(p.today.tokens)} token、约 ${(p.today.cost || 0).toFixed(2)} 元。
+      首选模型失败或超出限额时${p.fallback ? "自动换用下一个模型" : "停止"}。</p>`, "开始整理", "ai");
+    if (!ok) return;
+  }
+  const r = await api("ai_run", what, ids || null);
+  if (r.error) toast(r.error, "err"); else toast(`开始整理 ${r.count} 个文件…`);
+  refreshState();
+}
+
+// ================= 索引文件夹 =================
+async function addRoot() {
+  const d = await pickFolder("添加要检索的文件夹");
+  if (!d) return;
+  const r = await api("roots_add", d);
+  if (r.error) return toast(r.error, "err");
+  toast("已添加，正在建立索引…", "ok");
+  await refreshState();
+  if (S.page === "folders") pageFolders(); else go("search");
+}
+
+async function pageFolders() {
+  const el = $("#page-folders");
+  const r = await api("roots_info");
+  const st = S.st;
+  el.innerHTML = `<div class="page-head"><h1>索引文件夹</h1><p>这些文件夹（含子文件夹）里的文件会被建立索引。文索只读取，不做任何修改。可以添加多个，例如“文稿”、工作资料盘、项目文件夹、移动硬盘。</p></div>
+    <div class="page-body"><div class="stack">
+      <div class="card"><div class="card-h"><h3>文件夹</h3><span class="sub">${r.roots.length} 个</span><div class="r"><button class="btn primary sm" id="fd-add">${icon("plus", "s")}添加文件夹</button></div></div>
+        <div class="card-b" style="padding-top:8px">${r.roots.length ? r.roots.map((x) => `<div class="root-card">
+          <div class="fi">${icon("folder", "l")}</div>
+          <div><div class="row"><b>${esc(x.name)}</b>${x.available ? `<span class="pill ok">可用</span>` : `<span class="pill off">暂时连不上</span>`}${(r.failed || []).includes(x.path) ? `<span class="pill off">定时更新</span>` : ""}</div>
+            <div class="p selectable">${esc(x.path)}</div><div class="p">${fmtNum(x.files)} 个文件和文件夹 · ${fmtNum(x.content)} 个已读取内容</div></div>
+          <div class="row"><button class="btn sm" data-open="${esc(x.path)}">${icon("open", "s")}打开</button><button class="btn sm danger" data-rm="${esc(x.path)}">移除</button></div></div>`).join("")
+          : `<div class="empty"><div class="ill">${icon("folder")}</div><h3>还没有添加文件夹</h3><p>添加后会自动建立索引。</p></div>`}</div></div>
+      <div class="card"><div class="card-h"><h3>索引更新</h3></div><div class="card-b">
+        <div class="row" style="margin-bottom:12px"><span class="status-card" style="box-shadow:none;padding:0;background:none"><span class="row"><span class="dot ${st.watching ? "" : "off"}"></span>${st.watching ? "实时监控中：新建、修改、改名、删除文件后几秒内自动更新" : st.realtime ? "实时监控将在索引完成后开启" : "实时监控已关闭（设置 → 常规）"}</span></span></div>
+        <div class="row wrap">
+          <button class="btn" id="fd-now" ${st.busy ? "disabled" : ""}>${icon("refresh", "s")}立即更新</button>
+          <button class="btn" id="fd-force" ${st.busy ? "disabled" : ""}>${icon("refresh", "s")}按新设置重新读取全部内容</button>
+          ${st.busy ? `<button class="btn danger" onclick="api('stop_job')">${icon("stop", "s")}停止当前任务</button>` : ""}
+        </div>
+        <div class="hint">平时不需要手动更新。另外每 ${esc(S.cfg ? S.cfg.auto_update_minutes : 30)} 分钟会全面检查一次，照顾网络盘和 U 盘这类无法实时监听的位置。U 盘拔出时，里面文件的记录会保留。</div>
+      </div></div></div></div>`;
+  $("#fd-add").onclick = addRoot;
+  $$("[data-rm]", el).forEach((b) => (b.onclick = async () => {
+    if (!(await confirmBox("移除文件夹", `不再索引“${esc(b.dataset.rm)}”？<br>只是从索引里移除，不会删除任何文件。`, "移除", "danger"))) return;
+    await api("roots_remove", b.dataset.rm); await refreshState(); pageFolders();
+  }));
+  $$("[data-open]", el).forEach((b) => (b.onclick = () => api("open_any", b.dataset.open)));
+  $("#fd-now").onclick = async () => { const x = await api("index_now", false, true); if (x.error) toast(x.error, "err"); refreshState(); };
+  $("#fd-force").onclick = async () => {
+    if (!(await confirmBox("重新读取全部内容", "将按当前的过滤和 OCR 设置重新读取所有文件（内容没变的文件，AI 整理结果会保留）。文件多时需要较长时间，可随时停止。", "开始"))) return;
+    const x = await api("index_now", true, true); if (x.error) toast(x.error, "err"); refreshState();
+  };
+}
+
+// ================= 设置 =================
+const GENERAL = [
+  ["realtime_watch", "bool", "实时监控文件变化", "新建、修改、删除、改名后几秒内自动更新索引"],
+  ["ocr_enabled", "bool", "识别图片和扫描件里的文字（本机 OCR）", "完全在本机进行，不联网"],
+  ["old_office_enabled", "bool", "读取旧版 .doc / .wps", "直接解析，不需要装 Word；个别特殊文件再借助本机 Word / WPS 或系统工具"],
+  ["index_all_names", "bool", "索引所有文件的名称", "关闭后只索引能读取内容的文件"],
+  ["auto_update_minutes", "int", "定时全面检查（分钟）", "0 表示关闭。网络盘、U 盘靠它更新"],
+  ["low_conf", "float", "OCR 把握低于多少标记“需复核”", "0～1，默认 0.85"],
+  ["max_ocr_pages", "int", "扫描版 PDF 最多识别页数", ""],
+  ["read_workers", "int", "同时读取 / 识别的文件数", "0 表示自动（按 CPU 核心数）。电脑较卡时可改成 1"],
+  ["max_file_mb", "int", "超过多少 MB 只索引文件名", ""],
+  ["display_limit", "int", "搜索结果最多显示条数", "总数照常统计"],
+];
+
+async function pageSettings(opt = {}) {
+  if (opt.tab) S.settingsTab = opt.tab;
+  if (!S.cfg || !S.dirty) {
+    const r = await api("settings_get");
+    S.cfg = r.settings; S.cfgMeta = r; S.dirty = false;
+  } else {
+    S.cfgMeta.usage = (await api("usage_summary")) || {};
+  }
+  const el = $("#page-settings");
+  const tabs = [["general", "常规"], ["filter", "过滤"], ["ai", "AI 模型"], ["limit", "限额与用量"]];
+  el.innerHTML = `<div class="page-head"><h1>设置</h1></div>
+    <div class="tabs">${tabs.map(([k, t]) => `<button data-tab="${k}" class="${S.settingsTab === k ? "on" : ""}">${t}</button>`).join("")}</div>
+    <div class="page-body" id="set-body"></div>
+    <div class="savebar ${S.dirty ? "is-dirty" : ""}" id="savebar"><span class="dirty">● 有未保存的修改</span><span class="spacer"></span>
+      <button class="btn" id="set-reset">放弃修改</button><button class="btn primary" id="set-save">保存设置</button></div>`;
+  $$(".tabs button", el).forEach((b) => (b.onclick = () => { S.settingsTab = b.dataset.tab; pageSettings(); }));
+  $("#set-save").onclick = saveSettings;
+  $("#set-reset").onclick = () => { S.dirty = false; S.cfg = null; pageSettings(); };
+  const body = $("#set-body");
+  ({ general: setGeneral, filter: setFilter, ai: setAI, limit: setLimit })[S.settingsTab](body);
+  bindFields(body);
+}
+
+function markDirty() { S.dirty = true; const b = $("#savebar"); if (b) b.classList.add("is-dirty"); }
+
+function fieldHtml([k, typ, label, hint], obj = S.cfg) {
+  const v = obj[k];
+  if (typ === "bool") return `<label class="switch"><input type="checkbox" data-k="${k}" data-t="bool" ${v ? "checked" : ""}><span class="tg"></span><span class="lb"><b>${esc(label)}</b>${hint ? `<small>${esc(hint)}</small>` : ""}</span></label>`;
+  return `<label class="field"><span>${esc(label)}</span><input class="input ${typ !== "str" ? "num" : ""}" data-k="${k}" data-t="${typ}" value="${esc(v ?? "")}">${hint ? `<small>${esc(hint)}</small>` : ""}</label>`;
+}
+
+function bindFields(root, obj = S.cfg) {
+  $$("[data-k]", root).forEach((inp) => {
+    const ev = inp.type === "checkbox" || inp.tagName === "SELECT" ? "change" : "input";
+    inp.addEventListener(ev, () => {
+      const t = inp.dataset.t;
+      let v = t === "bool" ? inp.checked : inp.value;
+      if (t === "int") v = parseInt(v || "0", 10) || 0;
+      if (t === "float") v = parseFloat(v || "0") || 0;
+      if (t === "lines") v = inp.value.split(/\n|;/).map((x) => x.trim()).filter(Boolean);
+      const path = inp.dataset.k.split(".");
+      let o = obj;
+      while (path.length > 1) o = o[path.shift()];
+      o[path[0]] = v;
+      markDirty();
+    });
+  });
+}
+
+function setGeneral(body) {
+  body.innerHTML = `<div class="stack" style="max-width:760px">
+    <div class="card" id="storageCard"><div class="card-h"><h3>索引存储</h3></div><div class="card-b"><span class="muted small">正在读取…</span></div></div>
+    <div class="card"><div class="card-h"><h3>索引与识别</h3></div><div class="card-b">${GENERAL.filter((f) => f[1] === "bool").map((f) => fieldHtml(f)).join("")}</div></div>
+    <div class="card"><div class="card-h"><h3>数值</h3></div><div class="card-b grid2">${GENERAL.filter((f) => f[1] !== "bool").map((f) => fieldHtml(f)).join("")}</div></div></div>`;
+  renderStorage();
+}
+
+async function renderStorage() {
+  const box = $("#storageCard .card-b");
+  if (!box) return;
+  const s = await api("index_storage");
+  box.innerHTML = `
+    ${s.warning ? `<div class="small" style="color:var(--red);margin-bottom:8px">${esc(s.warning)}</div>` : ""}
+    <div class="grid2">
+      <div><div class="muted small">占用空间</div><div style="font-size:20px;font-weight:600">${esc(s.size_h)}</div>
+        <div class="muted small">${fmtNum(s.files)} 个文件和文件夹${s.free > 4 << 20 ? "，其中 " + esc(s.free_h) + " 可回收" : ""}</div></div>
+      <div><div class="muted small">存放位置${s.default ? "（默认）" : ""}</div><div class="selectable small" style="word-break:break-all">${esc(s.dir)}</div></div>
+    </div>
+    <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+      <button class="btn" id="stCompact">压缩整理</button>
+      <button class="btn" id="stMove">搬到其他位置…</button>
+      ${s.default ? "" : `<button class="btn" id="stBack">搬回默认位置</button>`}
+      <button class="btn ghost" id="stOpen">打开所在文件夹</button>
+    </div>
+    <small class="muted" style="display:block;margin-top:8px">文字压缩保存、只存一份；大约每 10 万个只有名称的文件占 35MB，有文字的文件约为文字量的 1.2 倍。
+      文件很多时可以把索引搬到空间大的磁盘。只搬索引，原始文件不受影响。</small>`;
+  $("#stCompact").onclick = async () => {
+    const r = await api("index_compact");
+    if (r.error) return toast(r.error, "err");
+    toast("正在压缩整理…");
+  };
+  const move = async (dir) => {
+    const r = await api("index_move", dir);
+    if (r.error) return toast(r.error, "err", 5000);
+    toast("索引已搬到：" + r.dir, "ok", 4000);
+    renderStorage();
+  };
+  $("#stMove").onclick = async () => {
+    const r = await api("pick_folder");
+    if (r.path) move(r.path);
+  };
+  if ($("#stBack")) $("#stBack").onclick = () => move("");
+  $("#stOpen").onclick = () => api("open_any", s.dir);
+}
+
+function setFilter(body) {
+  const c = S.cfg;
+  body.innerHTML = `<div class="stack" style="max-width:820px">
+    <div class="card"><div class="card-h"><h3>跳过不需要的文件</h3></div><div class="card-b">
+      ${fieldHtml(["skip_hidden", "bool", "跳过隐藏文件和系统文件", "Windows 的“隐藏”“系统”属性、Mac 的隐藏文件、以 . 开头的文件；也不会进入快捷方式"])}
+      <label class="field"><span>排除的文件夹（每行一个名称）</span><textarea class="input" rows="4" data-k="exclude_dirs" data-t="lines">${esc((c.exclude_dirs || []).join("\n"))}</textarea>
+        <small>这些文件夹整个跳过，连名称也不索引，例如 node_modules、.git、AppData。</small></label></div></div>
+    <div class="card"><div class="card-h"><h3>按类型</h3></div><div class="card-b">
+      ${fieldHtml(["name_only_exts", "str", "只索引文件名的类型", "代码、日志、网页、配置等：能按名称搜到，但不读取内容，也不交给 AI。用分号隔开"])}
+      ${fieldHtml(["ai_skip_exts", "str", "不交给 AI 整理的类型", "照常可以全文搜索，但批量 AI 整理时跳过"])}</div></div>
+    <div class="card"><div class="card-h"><h3>不做 OCR 的文件夹</h3><span class="sub">例如“活动照片”：几千张照片只索引名称，不做识别，节省大量时间</span>
+      <div class="r"><button class="btn sm" id="noocr-add">${icon("plus", "s")}选择文件夹</button></div></div><div class="card-b">
+      <textarea class="input" rows="4" data-k="no_ocr_dirs" data-t="lines" id="noocr" placeholder="每行一个：可以是完整路径，也可以只写文件夹名称（所有同名文件夹都生效）">${esc((c.no_ocr_dirs || []).join("\n"))}</textarea></div></div>
+    <div class="notice">${icon("info", "s")}<div>改了过滤设置并保存后，会自动按新规则更新索引。</div></div></div>`;
+  $("#noocr-add").onclick = async () => {
+    const d = await pickFolder("选择不做 OCR 的文件夹");
+    if (!d) return;
+    const ta = $("#noocr");
+    ta.value = (ta.value.trim() ? ta.value.trim() + "\n" : "") + d;
+    ta.dispatchEvent(new Event("input"));
+  };
+}
+
+function regionOf(p) { const pr = S.cfgMeta.presets.find((x) => x.id === p.preset); return pr ? pr.region : "自定义"; }
+function presetOf(p) { return S.cfgMeta.presets.find((x) => x.id === p.preset) || S.cfgMeta.presets[S.cfgMeta.presets.length - 1]; }
+function provLabel(p) { return `${p.name} · ${p.model}`; }
+function provReady(p) { const pr = presetOf(p); return p.enabled && p.base_url && p.model && (p.api_key || pr.no_key); }
+
+function setAI(body) {
+  const c = S.cfg, provs = c.ai_providers || [];
+  const used = {};
+  ((S.cfgMeta.usage || {}).per || []).forEach((u) => (used[u.uid] = u));
+  const routeSel = (task) => `<select class="input" data-route="${task}"><option value="">自动（列表中第一个可用的）</option>
+    ${provs.map((p) => `<option value="${p.uid}" ${c.ai_routes[task] === p.uid ? "selected" : ""}>${esc(provLabel(p))}</option>`).join("")}</select>`;
+  body.innerHTML = `<div class="stack" style="max-width:900px">
+    <div class="card"><div class="card-h"><h3>模型</h3><span class="sub">列表顺序 = 自动备用顺序</span>
+      <div class="r"><button class="btn primary sm" id="prov-add">${icon("plus", "s")}添加模型</button></div></div>
+      <div class="card-b">${provs.length ? provs.map((p, i) => {
+        const ready = provReady(p), u = used[p.uid];
+        const st = !p.enabled ? `<span class="pill off">已停用</span>` : ready ? `<span class="pill ok">可用</span>` : `<span class="pill review">缺 API Key</span>`;
+        return `<div class="prov ${p.enabled ? "" : "disabled"}" data-uid="${p.uid}">
+          <div class="av r-${esc(regionOf(p))}">${esc((p.name || "?").slice(0, 1))}</div>
+          <div><div class="nm"><span class="order">${i + 1}</span>${esc(p.name)}${st}<span class="tag">${esc(regionOf(p))}</span></div>
+            <div class="md">${esc(p.model)}${p.proxy ? " · 代理 " + esc(p.proxy) : ""}${u ? ` · 本月 ${fmtNum(u.calls)} 次 / ${fmtNum(u.tokens)} token` : ""}</div></div>
+          <div class="ops"><button class="btn sm" data-op="test">测试</button><button class="btn sm" data-op="edit">${icon("edit", "s")}编辑</button>
+            <button class="btn sm icon" data-op="up" title="上移" ${i ? "" : "disabled"}>${icon("up", "s")}</button>
+            <button class="btn sm icon" data-op="down" title="下移" ${i < provs.length - 1 ? "" : "disabled"}>${icon("arrowdown", "s")}</button>
+            <button class="btn sm icon danger" data-op="del" title="删除">${icon("trash", "s")}</button></div></div>`;
+      }).join("") : `<div class="empty" style="padding:24px"><div class="ill" style="background:var(--ai-weak);color:var(--ai)">${icon("spark")}</div><h3>还没有添加 AI 模型</h3>
+        <p>国内的 DeepSeek、通义千问、Kimi、智谱、豆包、文心、混元，国外的 OpenAI、Claude、Gemini，或本机 Ollama 都可以。只在你主动使用 AI 功能时才联网。</p></div>`}
+      <div class="hint">首选模型失败（Key 无效、余额不足、网络不通、超出限额）时，会按顺序自动换下一个。国外模型在国内一般需要在“编辑”里填写代理地址。</div></div></div>
+    <div class="card"><div class="card-h"><h3>每种任务用哪个模型</h3></div><div class="card-b grid3">
+      <label class="field"><span>整理文件（批量，用量最大）</span>${routeSel("analyze")}<small>建议用便宜的国内模型</small></label>
+      <label class="field"><span>理解搜索语句</span>${routeSel("query")}</label>
+      <label class="field"><span>精排候选文件</span>${routeSel("rerank")}<small>可以用能力更强的模型</small></label></div></div>
+    <div class="card"><div class="card-h"><h3>安全与用量</h3></div><div class="card-b">
+      ${fieldHtml(["ai_fallback", "bool", "首选模型失败或超额时，自动换用下一个模型", ""])}
+      ${fieldHtml(["ai_mask_sensitive", "bool", "发送前隐藏身份证号、手机号、银行卡号、邮箱、座机号", "姓名会发送，因为要靠姓名判断是谁的文件"])}
+      <div class="grid2" style="margin-top:8px">${fieldHtml(["ai_max_chars", "int", "整理时每个文件最多发送字数", ""])}${fieldHtml(["ai_batch_max", "int", "一次批量整理最多处理文件数", ""])}</div></div></div></div>`;
+  $$("[data-route]", body).forEach((s) => (s.onchange = () => { c.ai_routes[s.dataset.route] = s.value; markDirty(); }));
+  $("#prov-add").onclick = addProvider;
+  $$(".prov", body).forEach((row) => {
+    const uid = row.dataset.uid, i = provs.findIndex((p) => p.uid === uid), p = provs[i];
+    $$("[data-op]", row).forEach((b) => (b.onclick = async () => {
+      const op = b.dataset.op;
+      if (op === "test") testProvider(p, b);
+      else if (op === "edit") { if (await editProvider(p)) { markDirty(); pageSettings(); } }
+      else if (op === "up" || op === "down") { const j = op === "up" ? i - 1 : i + 1; [provs[i], provs[j]] = [provs[j], provs[i]]; markDirty(); pageSettings(); }
+      else if (op === "del" && (await confirmBox("删除模型", `删除“${esc(provLabel(p))}”？用量记录会保留。`, "删除", "danger"))) {
+        provs.splice(i, 1);
+        for (const t in c.ai_routes) if (c.ai_routes[t] === uid) c.ai_routes[t] = "";
+        markDirty(); pageSettings();
+      }
+    }));
+  });
+}
+
+async function testProvider(p, btn) {
+  const old = btn.innerHTML;
+  btn.disabled = true; btn.innerHTML = `<span class="spin" style="width:14px;height:14px"></span>`;
+  const r = await api("provider_test", p);
+  btn.disabled = false; btn.innerHTML = old;
+  if (r.ok) toast(r.text, "ok", 3500); else toast("连接失败：" + r.error, "err", 5000);
+  return r;
+}
+
+async function addProvider() {
+  const presets = S.cfgMeta.presets;
+  const groups = ["国内", "国外", "本机", "自定义"];
+  const pid = await modal({
+    title: "添加 AI 模型", wide: true, buttons: [{ text: "取消", value: null }],
+    body: groups.map((g) => `<div class="region-t">${g === "国内" ? "国内（直接可用）" : g === "国外" ? "国外（国内一般需要代理）" : g === "本机" ? "本机（完全离线，需要电脑配置较好）" : "自定义"}</div>
+      <div class="preset-grid">${presets.filter((p) => p.region === g).map((p) => `<div class="preset" data-pid="${p.id}"><div class="av prov r-${g}" style="all:unset"></div>
+        <div class="av r-${g}" style="width:32px;height:32px;border-radius:9px;display:grid;place-items:center;color:#fff;font-weight:700;background:${g === "国内" ? "linear-gradient(135deg,#ff7a45,#f5222d)" : g === "国外" ? "linear-gradient(135deg,#597ef7,#2f54eb)" : g === "本机" ? "linear-gradient(135deg,#36cfc9,#13a8a8)" : "linear-gradient(135deg,#b37feb,#722ed1)"}">${esc(p.name.slice(0, 1))}</div>
+        <div class="n">${esc(p.name)}</div></div>`).join("")}</div>`).join(""),
+    onMount: (m, close) => $$(".preset", m).forEach((x) => (x.onclick = () => close(x.dataset.pid))),
+  });
+  if (!pid) return;
+  const cfg = await api("provider_new", pid);
+  if (await editProvider(cfg, true)) {
+    S.cfg.ai_providers.push(cfg);
+    markDirty(); pageSettings();
+    toast("已添加。记得点“保存设置”。", "ok");
+  }
+}
+
+async function editProvider(p, isNew = false) {
+  const pr = presetOf(p);
+  const tmp = JSON.parse(JSON.stringify(p));
+  const lf = S.cfgMeta.limit_fields;
+  const body = `<div class="muted small" style="margin:-4px 0 12px">${esc(pr.name)} · ${pr.kind === "anthropic" ? "Anthropic 官方接口" : "OpenAI 兼容接口"}${pr.key_url ? ` · API Key 申请：${esc(pr.key_url)}` : ""}</div>
+    <div class="grid2">
+      <label class="field"><span>显示名称</span><input class="input" data-k="name" data-t="str" value="${esc(tmp.name)}"></label>
+      <label class="field"><span>API Key ${pr.no_key ? "（本机模型可不填）" : ""}</span><div class="row"><input class="input" type="password" data-k="api_key" data-t="str" id="pk" value="${esc(tmp.api_key)}" placeholder="sk-…"><button class="btn icon" id="pk-eye" title="显示 / 隐藏">${icon("eye", "s")}</button></div></label>
+      <label class="field"><span>模型名称</span><input class="input" data-k="model" data-t="str" list="mlist" value="${esc(tmp.model)}"><datalist id="mlist">${(pr.models || []).map((m) => `<option value="${esc(m)}">`).join("")}</datalist><small>可从列表选，也可以直接填服务商最新的型号</small></label>
+      <label class="field"><span>接口地址</span><input class="input" data-k="base_url" data-t="str" value="${esc(tmp.base_url)}"></label>
+      <label class="field"><span>代理（可选）</span><input class="input" data-k="proxy" data-t="str" value="${esc(tmp.proxy)}" placeholder="http://127.0.0.1:7890"><small>国外模型在国内通常需要；国内模型留空</small></label>
+      <div>${fieldHtml(["enabled", "bool", "启用此模型", ""], tmp)}</div>
+      <label class="field"><span>输入单价（元 / 百万 token）</span><input class="input num" data-k="price_in" data-t="float" value="${esc(tmp.price_in)}"><small>用于估算花费</small></label>
+      <label class="field"><span>输出单价（元 / 百万 token）</span><input class="input num" data-k="price_out" data-t="float" value="${esc(tmp.price_out)}"></label>
+    </div>
+    <div class="section-t">此模型的上限（0 = 不限制）</div>
+    <div class="grid3">${lf.map(([k, l]) => `<label class="field"><span>${esc(l)}</span><input class="input" data-k="${k}" data-t="${k.includes("cost") ? "float" : "int"}" value="${esc(tmp[k])}"></label>`).join("")}</div>
+    <div id="pt-res"></div>`;
+  const ok = await modal({
+    title: isNew ? "添加：" + pr.name : "编辑：" + p.name, wide: true, body,
+    buttons: [{ text: "测试连接", cls: "", handler: async (m) => {
+      const b = $$(".mf .btn", m)[0];
+      const r = await testProvider(tmp, b);
+      $("#pt-res", m).innerHTML = r.ok ? `<div class="notice">${icon("ok", "s")}<div>${esc(r.text)}</div></div>` : `<div class="notice warn">${icon("alert", "s")}<div>${esc(r.error)}</div></div>`;
+      return false;
+    } }, { text: "取消", value: false }, { text: isNew ? "添加" : "确定", cls: "primary", handler: () => {
+      if (!tmp.model.trim()) { toast("请填写模型名称", "err"); return false; }
+      return true;
+    } }],
+    onMount: (m) => {
+      bindFields(m, tmp);
+      $("#pk-eye", m).onclick = () => { const k = $("#pk", m); k.type = k.type === "password" ? "text" : "password"; };
+    },
+  });
+  if (ok) Object.assign(p, tmp);
+  return ok;
+}
+
+function setLimit(body) {
+  const c = S.cfg, u = S.cfgMeta.usage || {}, d = u.day || {}, mo = u.month || {};
+  const lf = S.cfgMeta.limit_fields.filter(([k]) => k !== "rpm");
+  body.innerHTML = `<div class="stack" style="max-width:980px">
+    <div class="stats">
+      <div class="stat"><div class="v">${fmtNum(d.calls)}</div><div class="l">今天调用次数</div></div>
+      <div class="stat"><div class="v">${fmtNum(d.tokens)}</div><div class="l">今天 token</div></div>
+      <div class="stat"><div class="v ai">¥${(d.cost || 0).toFixed(2)}</div><div class="l">今天约花费</div></div>
+      <div class="stat"><div class="v">${fmtNum(mo.tokens)}</div><div class="l">本月 token</div></div>
+      <div class="stat"><div class="v ai">¥${(mo.cost || 0).toFixed(2)}</div><div class="l">本月约花费</div></div></div>
+    <div class="card"><div class="card-h"><h3>全部模型合计上限</h3><span class="sub">0 = 不限制。达到上限后不再调用任何模型，第二天 / 下个月自动恢复</span></div>
+      <div class="card-b grid3">${lf.map(([k, l]) => `<label class="field"><span>${esc(l)}</span><input class="input" data-k="ai_limits.${k}" data-t="${k.includes("cost") ? "float" : "int"}" value="${esc(c.ai_limits[k] ?? 0)}"></label>`).join("")}</div>
+      <div class="card-b" style="padding-top:0"><div class="hint">每个模型自己的上限（含每分钟次数）和单价，在“AI 模型 → 编辑”里设置。花费按你填写的单价估算。</div></div></div>
+    <div class="card"><div class="card-h"><h3>本月各模型用量</h3></div><div class="card-b">${(u.per || []).length ? `<table class="table"><tr><th>模型</th><th>调用次数</th><th>token</th><th>约花费（元）</th></tr>
+      ${u.per.map((x) => `<tr><td>${esc(x.name)} · <span class="muted">${esc(x.model)}</span>${x.exists ? "" : ' <span class="tag">已删除</span>'}</td><td>${fmtNum(x.calls)}</td><td>${fmtNum(x.tokens)}</td><td>${x.cost.toFixed(3)}</td></tr>`).join("")}</table>` : `<div class="muted small">本月还没有调用</div>`}</div></div>
+    <div class="card"><div class="card-h"><h3>最近调用记录</h3><span class="sub">最近 200 次</span></div><div class="card-b" style="max-height:420px;overflow:auto">${(u.recent || []).length ? `<table class="table"><tr><th>时间</th><th>模型</th><th>任务</th><th>输入</th><th>输出</th><th>花费</th><th>结果</th></tr>
+      ${u.recent.map((x) => `<tr><td class="muted">${esc(x.time)}</td><td>${esc(x.name)}</td><td>${esc(x.task)}</td><td>${fmtNum(x.tin)}</td><td>${fmtNum(x.tout)}</td><td>${x.cost.toFixed(4)}</td>
+        <td>${x.ok ? '<span class="pill ok">成功</span>' : `<span class="pill error" title="${esc(x.err)}">失败</span> <span class="muted small">${esc(x.err.slice(0, 40))}</span>`}</td></tr>`).join("")}</table>` : `<div class="muted small">还没有调用记录</div>`}</div></div></div>`;
+}
+
+async function saveSettings() {
+  const r = await api("settings_save", S.cfg);
+  if (r.error) return toast(r.error, "err");
+  S.dirty = false;
+  $("#savebar").classList.remove("is-dirty");
+  toast(r.reindex ? "已保存，正在按新设置更新索引…" : "设置已保存", "ok");
+  await refreshState();
+}
+
+// ================= 状态与事件 =================
+async function refreshState() {
+  const st = await api("state");
+  if (!st || st.error) return;
+  S.st = st;
+  if (!S.cfg) S.cfg = (await api("settings_get")).settings;
+  const nb = $("#nb-basket"); nb.hidden = !st.basket; nb.textContent = st.basket;
+  const nr = $("#nb-review"); nr.hidden = !(st.stats && st.stats.rev); nr.textContent = st.stats ? st.stats.rev : 0;
+  renderStatus();
+}
+
+function renderStatus() {
+  const st = S.st, p = st.progress || {}, s = st.stats || {};
+  const jobName = { index: "更新索引", ai: "AI 整理", export: "复制文件" }[st.job] || "处理中";
+  let html;
+  if (st.busy) {
+    const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
+    html = `<div class="row"><span class="dot busy"></span><b>${jobName}</b><span class="spacer"></span>${p.total ? `<span class="muted">${p.done}/${p.total}</span>` : ""}</div>
+      <div class="bar ${p.total ? "" : "indet"}"><i style="width:${pct}%"></i></div>
+      <div class="ptext" title="${esc(p.text)}">${esc(p.text || "准备中…")}</div>
+      <button class="btn sm" style="margin-top:8px;width:100%" onclick="api('stop_job')">${icon("stop", "s")}停止</button>`;
+  } else if (st.first_run) {
+    html = `<div class="row"><span class="dot off"></span>还没有添加文件夹</div><button class="btn sm primary" style="margin-top:8px;width:100%" onclick="addRoot()">添加文件夹</button>`;
+  } else {
+    html = `<div class="row"><span class="dot ${st.watching ? "" : "off"}"></span>${st.watching ? "实时监控中" : st.realtime ? "定时更新" : "实时监控已关闭"}</div>
+      <div class="num">已索引 ${fmtNum((s.n || 0) - (s.dirs || 0))} 个文件</div>${S.lastLive ? `<div class="num">${esc(S.lastLive)}</div>` : ""}`;
+  }
+  $("#status-card").innerHTML = html;
+}
+
+async function pollEvents() {
+  let evs = [];
+  try { evs = await api("poll"); } catch (e) { /* 忽略 */ }
+  let needState = false, after = null;
+  for (const e of evs || []) {
+    if (e.type === "progress") { S.st.busy = true; S.st.job = e.job; S.st.progress = e; renderStatus(); }
+    else if (e.type === "job_done") {
+      needState = true;
+      if (e.error) toast(e.text, "err", 5000);
+      else if (e.job === "ai") {
+        toast(e.text + (e.used ? "（" + e.used + "）" : "") + (e.err ? "：" + e.err : ""), e.ok ? "ok" : "err", 5000);
+        for (const k of ["search", "ai", "organize", "basket"]) { const v = S.views[k]; if (v && v.sel != null) v.refreshRow(v.sel); }
+        if (S.page === "organize") after = pageOrganize;
+      } else if (e.job === "storage") {
+        toast(e.text, "ok", 4000);
+        renderStorage();
+      } else if (e.job === "export") {
+        modal({ title: "复制完成", body: `${esc(e.text)}，已放到：<br><span class="selectable muted">${esc(e.dest)}</span>${e.zip ? `<br>压缩包：<span class="selectable muted">${esc(e.zip)}</span>` : ""}<br><span class="small muted">文件夹里附有一份 Excel 清单，原路径和导出后的文件都能点击打开。</span>`,
+          buttons: [{ text: "好", value: 0 }, { text: "打开清单", value: 1 }, { text: "打开文件夹", cls: "primary", value: 2 }] })
+          .then((v) => { if (v === 1) api("open_any", e.manifest); if (v === 2) api("open_any", e.dest); });
+      } else {
+        const s = e.stats;
+        const quiet = s && !s.stopped && !s.new && !s.updated && !s.removed && !s.errors;
+        if (!quiet || e.manual) toast(quiet ? "索引已是最新" : e.text, "ok");
+        if (S.page === "search") doSearch(true);
+        if (S.page === "folders") after = pageFolders;
+      }
+    } else if (e.type === "live") {
+      needState = true;
+      S.lastLive = `${e.time} 更新：${(e.paths || []).slice(0, 2).join("、")}`;
+      if (S.page === "search" && Date.now() - S.lastTyping > 800) doSearch(true);
+      if (S.page === "organize") renderFeed();
+    }
+  }
+  if (needState) await refreshState();
+  else if (S.st.busy) renderStatus();
+  if (after) after();
+}
+
+// ================= 键盘 =================
+document.addEventListener("keydown", (e) => {
+  if ($(".mask")) return;
+  const mod = e.metaKey || e.ctrlKey;
+  const inInput = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
+  if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); if (S.page !== "search") go("search"); $("#q").focus(); $("#q").select(); return; }
+  if (inInput) return;
+  const v = S.views[S.page];
+  if (!v) return;
+  if (e.key === "ArrowDown") { e.preventDefault(); v.move(1); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); v.move(-1); }
+  else if (e.key === "Enter" && v.sel != null) { e.preventDefault(); v.openFile(v.sel, mod ? "reveal" : "open"); }
+  else if (e.key === " " && v.sel != null && S.isMac) { e.preventDefault(); v.openFile(v.sel, "quicklook"); }
+  else if (e.key === "Escape" && S.page === "search") { $("#q").focus(); }
+});
+
+// ================= 启动 =================
+let started = false;
+async function boot() {
+  if (started) return;
+  started = true;
+  $$("#nav a").forEach((a) => (a.onclick = () => go(a.dataset.page)));
+  await api("startup");
+  await refreshState();
+  if (S.st.platform) S.isMac = S.st.platform === "mac";
+  const hash = location.hash.replace("#", "") || S.st.start || "";
+  const [pg, arg] = hash.split(":");
+  if (pg === "settings") go("settings", { tab: arg || "general" });
+  else if (pg === "ai") go("ai", arg ? { q: decodeURIComponent(arg) } : {});
+  else if (pg === "search" && arg) go("search", { q: decodeURIComponent(arg) });
+  else if (pg) go(pg);
+  else go("search");
+  setInterval(pollEvents, 500);
+  setInterval(() => { if (!S.st.busy) refreshState(); }, 5000);
+}
+
+if (window.WS_DEV) document.addEventListener("DOMContentLoaded", boot);
+else if (window.pywebview && window.pywebview.api) boot();
+else window.addEventListener("pywebviewready", boot);

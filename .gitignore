@@ -1,0 +1,18 @@
+# 编译产物
+build/
+dist/
+pkg/
+*.spec
+*.zip
+# Python
+__pycache__/
+*.pyc
+.venv/
+# 本机索引数据和设置（含 API Key、文件内容，绝不上传）
+data/
+*.db
+*.db-shm
+*.db-wal
+settings.json
+basket.json
+.DS_Store

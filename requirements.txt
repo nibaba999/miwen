@@ -1,0 +1,13 @@
+rapidocr_onnxruntime>=1.4,<2
+pymupdf>=1.24; sys_platform != "darwin" or platform_machine != "x86_64"
+# PyMuPDF 2.x 没有 Intel 芯片 Mac 的安装包（会从源码编译，非常慢），Intel Mac 用 1.x
+pymupdf>=1.24,<2; sys_platform == "darwin" and platform_machine == "x86_64"
+python-docx>=1.1
+olefile>=0.46
+openpyxl>=3.1
+python-pptx>=0.6.23
+xlrd>=2.0
+anthropic>=2.18
+watchdog>=4.0
+pywebview>=5.0
+pywin32>=306; sys_platform == "win32"

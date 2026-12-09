@@ -1,0 +1,16 @@
+#!/bin/bash
+# 在 Mac 上打包 文索.app（需要 Python 3.11）
+set -e
+cd "$(dirname "$0")"
+PY=${PYTHON:-python3.11}
+if [ ! -d .venv ]; then
+  "$PY" -m venv .venv
+fi
+.venv/bin/python -m pip install -U pip -i https://pypi.tuna.tsinghua.edu.cn/simple
+.venv/bin/python -m pip install -r requirements.txt pyinstaller -i https://pypi.tuna.tsinghua.edu.cn/simple
+.venv/bin/pyinstaller --noconfirm --clean --windowed --name 文索 \
+  --osx-bundle-identifier com.wensuo.indexer \
+  --collect-all rapidocr_onnxruntime --hidden-import anthropic --collect-submodules watchdog \
+  --collect-all webview --add-data "webui:webui" app.py
+echo
+echo "完成：dist/文索.app （可拖到“应用程序”文件夹）"

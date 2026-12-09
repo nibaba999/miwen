@@ -1,0 +1,253 @@
+<div align="center">
+
+<img src="docs/images/banner-zh.png" alt="文索 WenSuo：本地文件智能搜索" width="100%">
+
+**简体中文** · [English](README.en.md)
+
+[![编译](https://img.shields.io/github/actions/workflow/status/nibaba999/wensuo/build.yml?branch=main&label=%E7%BC%96%E8%AF%91&logo=githubactions&logoColor=white)](../../actions)
+![平台](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%20%7C%20macOS-4d7cff)
+![OCR](https://img.shields.io/badge/OCR-100%25%20%E6%9C%AC%E5%9C%B0-00a870)
+![许可证](https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-AGPL--3.0-f5a623)
+![Python](https://img.shields.io/badge/Python-3.11-3776ab?logo=python&logoColor=white)
+![测试](https://img.shields.io/badge/%E8%87%AA%E5%8A%A8%E5%8C%96%E6%B5%8B%E8%AF%95-290%20%E9%A1%B9%E5%85%A8%E7%BB%BF-7b4dff)
+
+<h3>你的文件，你一喊它就到。</h3>
+
+像 Everything 一样快，但它还**认字**：Word、Excel、PPT、PDF 里的字，<br>
+连手机拍的照片、扫描件里的字，统统搜得到。全程在你电脑上完成，一个字节都不往外跑。
+
+[⬇️ 下载](#️-下载安装) · [✨ 功能](#-它能干啥) · [🔒 隐私](#-隐私三不原则) · [📖 使用说明](使用说明.md) · [🙏 致敬 Everything](#-先感谢-everything) · [🤖 Vibe coding](#-一个-vibe-coding-作品) · [🤝 一起开发](#-一起来开发)
+
+</div>
+
+<br>
+
+<img src="docs/images/search.png" alt="搜索“合同”：照片里的施工合同、Excel 台账、Word 租约、扫描版 PDF 一起找出来" width="100%">
+
+<p align="center"><sub>☝️ 搜“合同”：照片里的、表格里的、Word 里的、扫描件里的，1.7 毫秒全部到齐。</sub></p>
+
+---
+
+## 🤔 你是不是也这样
+
+- 📂 “那份文件我**明明存过**……叫啥来着？”
+- 📸 拍了张合同、发票、白板，过两周再想找，**相册翻到手抽筋**。
+- 🗂 文件名全是 `IMG_2031.jpg`、`新建文档(3).docx`、`最终版_改_再改.pptx`。
+- 🔍 系统自带搜索转了半天圈，最后告诉你：**没找到**。
+
+**文索就是来治这个的。** 你只要记得文件里的随便几个字，剩下的交给它。
+
+## ✨ 它能干啥
+
+| | 功能 | 一句话说清楚 |
+|:-:|---|---|
+| ⚡ | **秒搜** | 边打字边出结果，几万个文件也在 0.1 秒左右。文件名、文件内容一起搜 |
+| 🖼 | **认图里的字** | 照片、截图、扫描件、扫描版 PDF，本机 OCR 识别，不联网、不花钱 |
+| ✨ | **一句话找文件** | “去年签的那份租房合同”，AI 帮你想关键词、挑结果，还会说明理由 |
+| 🧺 | **材料篮** | 东搜一个西搜一个，攒齐了一键复制到新文件夹，附赠 Excel 清单 |
+| 🗂 | **AI 整理** | 给 `IMG_2031.jpg` 起个人话标题，顺手认出类型、人名、日期，修正 OCR 错字 |
+| 👀 | **实时监控** | 新建、改名、删除文件，几秒内索引就跟上，不用手动刷新 |
+| 🪶 | **索引很小** | 文字压缩保存、只存一份：10 万个文件约 300MB，还能一键搬到别的磁盘 |
+| 🔒 | **只读不改** | 从不移动、改名、修改、删除你的任何文件，“输出”永远是复制 |
+
+**认得的格式**：Word（docx / doc / wps / rtf）· Excel（xlsx / xls / et / csv）· PPT · PDF（含扫描版）· 图片（jpg / png / bmp / tif / webp）· WPS / LibreOffice 开放文档 · 网页 · 字幕和歌词 · Markdown · JSON / XML / YAML · 各种代码文件……其他任何文件都能按名字搜到。
+
+> 💡 扩展名被改错了（比如旧版 doc 改成了 .docx）、文件结构有点小毛病（某些编辑器另存的 pptx），文索也会想办法把字读出来。
+
+### 👀 点开就能看到它认出了啥
+
+<img src="docs/images/detail.png" alt="详情面板：一张报销单照片，本地 OCR 识别出全部文字，AI 起了标题并认出人员和日期" width="100%">
+
+<p align="center"><sub>一张随手拍的报销单：本地 OCR 认出全文（置信度 97%），AI 起了个人话标题，还认出了人名和日期。</sub></p>
+
+### ✨ 记不清名字？说人话就行
+
+<img src="docs/images/ai-find.png" alt="AI 找文件：输入“找一下去年签的那份办公室租房合同”，AI 拆出关键词并给每个结果打分、写理由" width="100%">
+
+<p align="center"><sub>AI 先把你的话拆成“租赁 / 租房 / 租约 / 合同……”在本地查一遍，再给候选打分、写理由。</sub></p>
+
+AI 是**可选的**：不配置 AI，全部搜索功能照样能用。想用的话，国内国外的都行：
+
+> DeepSeek · 通义千问 · Kimi · 智谱 · 豆包 · 文心 · 混元 · 硅基流动 · OpenAI · Claude · Gemini · 本机 Ollama（完全离线）· 任何 OpenAI 兼容接口
+
+可以同时配好几个，一个挂了自动换下一个；按天、按月设上限，**钱包不会被悄悄掏空**。
+
+## 🏎 跑个分
+
+用 3.3 万个文档（1.3 亿字节文字）在 M2 笔记本上实测：
+
+| 项目 | 成绩 |
+|---|---|
+| 常见词搜索（含摘要） | **7 ~ 105 毫秒** |
+| 索引占用 | **163 MB**（老版本要 868 MB，瘦身 81%） |
+| 只有名字的文件（视频、压缩包等） | 每 10 万个约 **35 MB** |
+| 图片 OCR | 每张约 1 秒，多张同时识别，进度条告诉你还要多久 |
+
+## 🔒 隐私三不原则
+
+- **不改**：只读，绝不移动、改名、修改、删除原始文件。
+- **不传**：建索引、OCR、搜索全在本机，原始文件和图片**永远不会上传**。
+- **不乱发**：只有你主动用 AI 时才联网，而且只发文字；发之前自动打码身份证号、手机号、银行卡号、邮箱。
+
+## ⬇️ 下载安装
+
+到 **[Releases](../../releases)** 下载最新版；还没有正式版时，到 **[Actions](../../actions)** 里最新一次绿色 ✅ 编译的页面底部下载。
+
+| 系统 | 下载哪个 |
+|---|---|
+| 🪟 Windows 10 / 11 | `文索-Windows版.zip`：解压后双击 `WenSuo.exe` |
+| 🍎 Mac（M1 / M2 / M3 / M4…） | `文索-Mac版-Apple芯片.zip` |
+| 🍏 Mac（Intel 芯片） | `文索-Mac版-Intel芯片.zip` |
+
+程序没买代码签名证书（太贵了 😅），第一次打开时系统可能会拦一下：
+
+- **Windows**：点“更多信息 → 仍要运行”。
+- **Mac**：打开“系统设置 → 隐私与安全性”，往下翻，点“仍要打开”。
+
+然后在“索引文件夹”里加上想搜的文件夹，泡杯茶回来就好了 ☕。详细玩法见 **[使用说明](使用说明.md)**。
+
+## 🙋 常见问题
+
+<details>
+<summary><b>第一次建索引要多久？</b></summary>
+
+文档类很快；慢的是图片和扫描件的 OCR，每张约 1 秒。进度条会告诉你还要多久，中途随时可以停，下次从断点继续。如果某个文件夹全是风景照，把它设成“不做 OCR”，能省下大把时间。
+</details>
+
+<details>
+<summary><b>我的文件会被上传吗？</b></summary>
+
+不会。OCR 和搜索全部在本机完成。只有你主动用了 AI 功能，才会把**文字**（不是文件，也不是图片）发给你自己选的 AI 服务，而且敏感信息会先打码。
+</details>
+
+<details>
+<summary><b>几十万、上百万个文件扛得住吗？</b></summary>
+
+扛得住。索引压缩保存，100 万个文件（约三成有文字）大约 3GB，可以在设置里一键搬到空间更大的磁盘。搜索速度主要看命中多少结果，常用词也在 0.1 秒左右。
+</details>
+
+<details>
+<summary><b>不配 AI 能用吗？</b></summary>
+
+完全可以。搜索、OCR、材料篮、实时监控都不需要 AI。AI 只是锦上添花：一句话找文件、批量起标题。
+</details>
+
+<details>
+<summary><b>Mac 上的旧版 .doc 能读吗？</b></summary>
+
+能。文索直接解析 Word 97–2003 格式，不需要装 Word，Windows 和 Mac 都一样。
+</details>
+
+## 🙏 先感谢 Everything
+
+**没有 [Everything](https://www.voidtools.com/)，就没有文索。**
+
+voidtools 的 Everything 让无数人第一次知道：找文件原来可以**快到按下键就出结果**。我从第一天起就是照着它的样子做文索的，可以说文索是站在它的肩膀上长出来的：
+
+- ⚡ **边打边搜**：不用按回车，不用等转圈，这个手感就是我跟 Everything 学的。
+- 🔣 **搜索语法**：`ext:pdf`、`path:合同`、`dm:thisweek`、`size:>10mb` 这一套过滤写法，我直接沿用了 Everything 用户最熟悉的习惯，老用户上手零成本。
+- 📋 **一个框、一张列表**：界面极简，结果说话，也是我向它致敬。
+
+我想做的，是在 Everything 的“快”上再往前走半步：**连文件里的字、照片里的字也一起搜**。
+
+> 说明：Everything 是 voidtools 出品的免费软件，文索没有使用它的代码，也和 voidtools 没有任何官方关系；以上是我作为它的忠实用户的感谢和致敬。在 Windows 上我强烈推荐两个一起用：找文件名用 Everything，找文件内容用文索 😉
+
+## 🤖 一个 vibe coding 作品
+
+文索是我的一次 **vibe coding** 实验：我没有逐行手写代码，而是用大白话把需求讲给 AI 编程助手（[Claude Code](https://claude.com/claude-code)）听，再一轮一轮地试用、挑毛病、提新要求。从需求、界面、代码，到测试、打包、GitHub 自动编译，全部在对话里完成。
+
+**我的几点体会：**
+
+1. 🗣 **会把问题说清楚，就能做出工具。** 我发现真正难的是想清楚“我到底要什么”，而不是语法。
+2. ✅ **测试是安全带。** AI 写得快，也会写错；有 290 项测试兜底，我每次大改都敢下手。
+3. 📂 **一定要用真文件试。** 测试全绿不代表真好用：一份旧版 .doc 读出一堆乱码，就是我拿自己的真实文件试出来的，后来才有了文索自己的 Word 97 解析器。
+4. 📏 **用数字说话。** “感觉有点大”变成“35MB → 3.2MB”，“感觉有点慢”变成“105 毫秒”，AI 才知道往哪儿优化，我也才知道它到底改好了没有。
+5. 🧑‍✈️ **方向盘在人手里。** AI 负责写，我负责判断“这是不是我要的”。
+
+## 🤝 一起来开发
+
+文索还很年轻，**我非常欢迎各位作者一起来开发**：不管你是老司机，还是也想试试 vibe coding 的新朋友。
+
+- 🐛 **报 Bug / 提想法**：直接开 [Issue](../../issues)，附上系统版本和文件类型就更好了。
+- 🔧 **提交代码**：Fork → 改 → 跑 `python tests/run_tests.py` 全绿 → 提 Pull Request。用 AI 写的代码一样欢迎，只要测试过得去 ✅
+  提交代码即表示你同意以 AGPL-3.0 授权你的贡献，并同意我在单独的商业授权中一并使用它。
+- 💡 **想认领点什么？** 这些方向我特别想做，欢迎认领：
+  - 🌍 英文界面（多语言）
+  - 🐧 Linux 版
+  - ⚡ Windows 上对接 Everything 的 SDK，让文件名索引直接借它的力
+  - 📑 更多格式：邮件（.eml / .msg）、电子书（.epub）、压缩包里的文件
+  - 🔏 代码签名和正式发布流程
+
+### 🛠 开发环境
+
+```bash
+python3.11 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python app.py                  # 运行桌面版
+python devserver.py            # 或在浏览器里打开界面：http://127.0.0.1:8765/
+python tests/run_tests.py      # 290 项全功能自动化测试（用本地假 AI 服务器，不碰真实服务）
+```
+
+每次推送到 `main`，GitHub Actions 会在 Windows、Apple 芯片 Mac、Intel 芯片 Mac 上跑完测试并编译安装包；推送 `v*` 标签时自动发布到 Releases。
+
+<details>
+<summary>📁 代码地图</summary>
+
+| 文件 | 干啥的 |
+|---|---|
+| `app.py` | 桌面窗口入口 |
+| `backend.py` | 界面调用的所有后台接口 |
+| `indexer.py` | 扫描文件夹、并行读取 / OCR、增量更新 |
+| `extractors.py` | 各种格式取文字、本地 OCR、Word 97 解析 |
+| `db.py` | 索引数据库：压缩存储、全文检索、摘要 |
+| `query.py` | 搜索语法（`ext:` `path:` `dm:` `size:` …） |
+| `ai.py` / `providers.py` / `quota.py` | AI 模型、自动备用、用量限额 |
+| `watcher.py` | 实时监控文件变化 |
+| `webui/` | 界面（HTML / CSS / JS） |
+| `tests/` | 自动化测试 |
+
+</details>
+
+## 💜 也感谢这些开源项目
+
+文索能跑起来，全靠下面这些开源项目和服务，我真心感谢每一个。它们都值得一颗 ⭐：
+
+| 项目 | 在文索里干啥 |
+|---|---|
+| [SQLite](https://sqlite.org/) · FTS5 | 索引数据库和全文检索，文索的心脏 |
+| [RapidOCR](https://github.com/RapidAI/RapidOCR) | 本地 OCR，照片和扫描件里的字全靠它（模型来自 [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)） |
+| [ONNX Runtime](https://github.com/microsoft/onnxruntime) | 在本机 CPU 上跑 OCR 模型 |
+| [PyMuPDF](https://github.com/pymupdf/PyMuPDF)（[MuPDF](https://mupdf.com/)） | 读 PDF 文字、把扫描页转成图片 |
+| [python-docx](https://github.com/python-openxml/python-docx) · [python-pptx](https://github.com/scanny/python-pptx) | 读 Word、PPT |
+| [openpyxl](https://foss.heptapod.net/openpyxl/openpyxl) · [xlrd](https://github.com/python-excel/xlrd) | 读新旧两种 Excel，也用来导出清单 |
+| [olefile](https://github.com/decalage2/olefile) | 打开旧版 .doc 的“盒子”，让 Word 97 解析器有活可干 |
+| [watchdog](https://github.com/gorakhargosh/watchdog) | 实时监控文件变化 |
+| [pywebview](https://github.com/r0x0r/pywebview) | 把网页界面装进原生桌面窗口 |
+| [pywin32](https://github.com/mhammond/pywin32) | 在 Windows 上调用本机 Office 读特殊文件 |
+| [Anthropic Python SDK](https://github.com/anthropics/anthropic-sdk-python) | 连接 Claude 模型 |
+| [PyInstaller](https://github.com/pyinstaller/pyinstaller) | 打包成双击就能用的程序 |
+| [Python](https://www.python.org/) | 一切的地基 |
+| [GitHub Actions](https://github.com/features/actions) · [Shields.io](https://shields.io/) | GitHub Actions：每次推送自动跑测试、编译三个平台的安装包；Shields.io：生成 README 顶部的徽章 |
+| [Claude Code](https://claude.com/claude-code) | 陪我 vibe coding 的 AI 编程搭档 |
+
+我也感谢 DeepSeek、通义千问、Kimi、智谱、Ollama 等模型服务，让“一句话找文件”有了可选的大脑。
+
+## 📜 许可证
+
+Copyright © 2026 nibaba999 和文索贡献者，采用 [GNU AGPL-3.0](LICENSE) 开源。
+
+- ✅ 个人、公司都可以**免费使用**，也可以商用。
+- ✅ 可以随便研究、修改。
+- 📢 但如果你把修改后的版本**发给别人**，或者**做成网络服务给别人用**，就必须用同样的 AGPL-3.0 许可证**公开全部源码**。
+
+一句话：欢迎大家用，也欢迎大家改，但改好了请分享回来，别拿去闭源 🤝
+
+如果你想在闭源的商业产品里使用文索，请[开个 Issue](../../issues) 和我商量单独授权。
+
+> 文索用到的 [PyMuPDF](https://github.com/pymupdf/PyMuPDF) 本身也是 AGPL-3.0 许可证。
+
+<div align="center"><sub>截图里的文件、人名、公司全是虚构的演示数据，请勿对号入座 🙈</sub><br><br>
+
+**觉得好用？点个 ⭐；想和我一起做？[开个 Issue](../../issues) 打声招呼 👋**
+
+</div>

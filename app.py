@@ -1,0 +1,55 @@
+"""文索：本地文件智能搜索。
+
+搜文件名和文件里的文字（包括图片、扫描件里识别出的字），也可以用一句话让 AI 帮你找；
+把找到的文件放进材料篮，一次性复制、打包、导出清单。
+
+原则：只读。从不移动、重命名、修改或删除任何原始文件。
+界面是本机网页（webui/），由系统自带的浏览器组件显示（Windows 10/11：WebView2；Mac：WebKit），不连接任何外部网站。
+"""
+import os
+import sys
+
+import backend
+
+
+def resource_dir():
+    """打包后资源在临时解压目录里；源码运行时就在本文件旁边。"""
+    base = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base, "webui")
+
+
+def main():
+    import webview
+    b = backend.Backend()
+    import pathlib
+    page = os.path.join(resource_dir(), "index.html")
+    # 直接以本地文件打开（file://），不启动任何本机网络服务：不会触发系统防火墙 / 网络权限弹窗
+    url = pathlib.Path(page).as_uri()
+    b.start_page = os.environ.get("WENSUO_OPEN", "")   # 启动后打开某个页面（演示 / 检查用），例如 settings:ai、search:合同
+    win = webview.create_window("文索 · 本地文件智能搜索", url=url, js_api=backend.Bridge(b),
+                                width=1360, height=860, min_size=(1000, 640), background_color="#f5f6f8",
+                                text_select=True)
+    b.window = win
+    win.events.closed += b.shutdown
+    if os.environ.get("WENSUO_SELFCHECK"):          # 打包后自检：打印页面地址和加载情况
+        import threading
+        import time
+
+        def selfcheck():
+            with open(os.environ["WENSUO_SELFCHECK"], "w", encoding="utf-8") as f:
+                f.write("URL %s %s\n" % (url, os.path.exists(page)))
+                f.flush()
+                time.sleep(8)
+                try:
+                    f.write("CUR %s\n" % win.get_current_url())
+                    f.write("PAGE %s\n" % win.evaluate_js(
+                        "JSON.stringify({api: !!(window.pywebview && window.pywebview.api), "
+                        "body: document.body ? document.body.innerHTML.length : -1, href: location.href})"))
+                except Exception as e:
+                    f.write("ERR %r\n" % e)
+        threading.Thread(target=selfcheck, daemon=True).start()
+    webview.start(debug=bool(os.environ.get("WENSUO_DEBUG")), http_server=False)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,574 @@
+"""索引数据库（SQLite）。只保存文件路径和识别出的文字，绝不改动原始文件。
+
+存储方式（为几十万、上百万个文件设计，尽量省空间）：
+- files.content：识别出的文字，zlib 压缩后只存这一份（读取时自动解压）；
+- files_fts（trigram，不存原文）：文件名、别名、备注、AI 整理结果，任意片段都能命中（3 个字及以上）；
+- files_cjk（汉字逐字切分 + 英文数字按词，不存原文）：文件名和内容都在这里，
+  中文任意长度用短语精确匹配；英文、数字从词的开头匹配（2024 能找到 2024年、20240915）。
+"""
+import os
+import codecs
+import re
+import sqlite3
+import time
+import zlib
+
+import query as Q
+
+SCHEMA_VERSION = "3"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS files (
+    id INTEGER PRIMARY KEY,
+    path TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    ext TEXT,
+    kind TEXT,
+    size INTEGER,
+    mtime REAL,
+    method TEXT,          -- text / ocr / mixed / name / skipped / error
+    ocr_conf REAL,
+    content ZTEXT,        -- 压缩保存的文字（读取时自动解压成字符串）
+    note TEXT,
+    needs_review INTEGER DEFAULT 0,
+    ai_title TEXT, ai_type TEXT, ai_people TEXT, ai_date TEXT,
+    ai_summary TEXT, ai_keywords TEXT, ai_fixes TEXT, ai_at REAL,
+    alias TEXT,           -- 用户自定义“虚拟文件名”，不改动原文件名
+    remark TEXT,
+    indexed_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_files_mtime ON files(mtime);
+CREATE INDEX IF NOT EXISTS idx_files_ext ON files(ext);
+CREATE INDEX IF NOT EXISTS idx_files_kind ON files(kind);
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+"""
+
+AI_COLS = ("ai_title", "ai_type", "ai_people", "ai_date", "ai_summary",
+           "ai_keywords", "ai_fixes")
+NAME_LIKE_COLS = ("f.name", "f.alias", "f.remark") + tuple("f." + c for c in AI_COLS)
+
+_CJK = "㐀-䶿一-鿿豈-﫿"
+_CJK_RE = re.compile("([%s])" % _CJK)
+_ALL_CJK_RE = re.compile("^[%s]+$" % _CJK)
+
+SORT_COLS = {"name": "f.name", "path": "f.path", "size": "f.size", "mtime": "f.mtime",
+             "kind": "f.kind", "type": "COALESCE(f.ai_type, f.kind)", "status": "f.needs_review"}
+
+
+def cjk_split(s):
+    return _CJK_RE.sub(r" \1 ", s or "")
+
+
+_TOK_RE = re.compile("[%s]|[^\\W_%s]+" % (_CJK, _CJK))
+
+
+def _phrase(v):
+    """把搜索词变成 files_cjk 的短语查询；最后一个是英文或数字时按词开头匹配。没有可搜的字时返回 None。"""
+    toks = _TOK_RE.findall(v or "")
+    if not toks:
+        return None
+    q = '"%s"' % " ".join(toks)
+    return q if _ALL_CJK_RE.match(toks[-1]) else q + "*"
+
+
+def zip_text(s):
+    return zlib.compress(s.encode("utf-8"), 6) if s else None
+
+
+def unzip_text(v):
+    if v is None or isinstance(v, str):
+        return v
+    try:
+        return zlib.decompress(v).decode("utf-8")
+    except Exception:
+        return bytes(v).decode("utf-8", "ignore")      # 旧数据（未压缩）
+
+
+sqlite3.register_converter("ZTEXT", unzip_text)
+
+
+def _find_snip(s, terms):
+    low = s.lower()
+    for t in terms:
+        i = low.find(t)
+        if i >= 0:
+            a = max(i - 30, 0)
+            return s[a:a + 110]
+    return None
+
+
+def _snip(v, *terms):
+    """摘要：依次找关键词，取最先命中的那个词前后一段。
+    压缩的文字边解压边找第一个关键词，找到就停（大文件不必全部解压）。"""
+    terms = [t.lower() for t in terms if t]
+    if v is None or not terms:
+        return None
+    if isinstance(v, str):
+        return _find_snip(v, terms)
+    try:
+        first = terms[0]
+        dz = zlib.decompressobj()
+        dec = codecs.getincrementaldecoder("utf-8")("ignore")
+        text, low, step = "", "", 8192
+        for i in range(0, len(v) + 1, step):
+            chunk = dec.decode(dz.decompress(v[i:i + step])) if i < len(v) else dec.decode(dz.flush(), final=True)
+            if not chunk:
+                continue
+            start = max(len(low) - len(first), 0)
+            text += chunk
+            low += chunk.lower()
+            k = low.find(first, start)
+            if k >= 0:
+                if k + 110 > len(text) and i + step < len(v):
+                    text += dec.decode(dz.decompress(v[i + step:i + 2 * step]))
+                a = max(k - 30, 0)
+                return text[a:a + 110]
+        return _find_snip(text, terms[1:]) if len(terms) > 1 else None
+    except Exception:
+        return _find_snip(unzip_text(v) or "", terms)
+
+
+def _like_escape(s):
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+class DB:
+    def __init__(self, path):
+        self.path = path
+        self.conn = sqlite3.connect(path, timeout=30, check_same_thread=False,
+                                    detect_types=sqlite3.PARSE_DECLTYPES)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA synchronous=NORMAL")
+        self.conn.execute("PRAGMA cache_size=-65536")
+        self.conn.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
+        self.conn.create_function("unz", 1, unzip_text, deterministic=True)
+        self.conn.create_function("snip", 5, _snip, deterministic=True)
+        self.migrated = False
+        r = self.conn.execute("SELECT v FROM meta WHERE k='schema'").fetchone()
+        old = r[0] if r else None
+        if old == "2":
+            self._from_v2()                      # 上一版的索引：原地转换，保留 AI 结果、别名、备注
+        elif old != SCHEMA_VERSION:
+            for t in ("files", "files_fts", "files_cjk"):
+                self.conn.execute("DROP TABLE IF EXISTS %s" % t)
+        self.conn.executescript(SCHEMA)
+        self._create_fts()
+        self.conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('schema', ?)", (SCHEMA_VERSION,))
+        self.conn.commit()
+        if old == "2":
+            self.rebuild_fts()
+            self.conn.execute("VACUUM")          # 把省下的空间还给磁盘
+
+    def _create_fts(self):
+        self.has_fts = True
+        c = self.conn
+        for opts in (", content='', contentless_delete=1", ""):   # 不存原文（SQLite 3.43+）；更旧的版本存原文
+            try:
+                c.execute("CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5("
+                          "name, meta, tokenize='trigram'%s)" % opts)
+                c.execute("CREATE VIRTUAL TABLE IF NOT EXISTS files_cjk USING fts5("
+                          "name, meta, content, tokenize='unicode61'%s)" % opts)
+                return
+            except sqlite3.OperationalError:
+                c.execute("DROP TABLE IF EXISTS files_fts")
+                c.execute("DROP TABLE IF EXISTS files_cjk")
+        self.has_fts = False  # 没有 FTS5 的 SQLite：退回逐条比对（慢，但可用）
+
+    def _from_v2(self):
+        """上一版：文字明文存 3 份。转成压缩存 1 份，全文索引稍后重建。"""
+        c = self.conn
+        cols = [r[1] for r in c.execute("PRAGMA table_info(files)")]
+        for t in ("files_fts", "files_cjk"):
+            c.execute("DROP TABLE IF EXISTS %s" % t)
+        for i in ("idx_files_mtime", "idx_files_ext", "idx_files_kind"):
+            c.execute("DROP INDEX IF EXISTS %s" % i)
+        c.execute("ALTER TABLE files RENAME TO files_v2")
+        c.executescript(SCHEMA)
+        new = [r[1] for r in c.execute("PRAGMA table_info(files)")]
+        keep = [x for x in new if x in cols]
+        c.create_function("ztext", 1, zip_text)
+        sel = ", ".join("ztext(content)" if x == "content" else x for x in keep)
+        c.execute("INSERT INTO files(%s) SELECT %s FROM files_v2" % (", ".join(keep), sel))
+        c.execute("DROP TABLE files_v2")
+        c.commit()
+        self.migrated = True
+
+    def rebuild_fts(self):
+        if not self.has_fts:
+            return
+        c = self.conn
+        c.execute("DELETE FROM files_fts")
+        c.execute("DELETE FROM files_cjk")
+        for row in c.execute("SELECT * FROM files").fetchall():
+            self._insert_fts(row)
+        c.execute("INSERT INTO files_fts(files_fts) VALUES ('optimize')")
+        c.execute("INSERT INTO files_cjk(files_cjk) VALUES ('optimize')")
+        c.commit()
+
+    def size_info(self):
+        """索引占用的磁盘空间（字节），以及可以回收的空闲部分。"""
+        files = [self.path, self.path + "-wal"]
+        total = sum(os.path.getsize(f) for f in files if os.path.exists(f))
+        ps = self.conn.execute("PRAGMA page_size").fetchone()[0]
+        free = self.conn.execute("PRAGMA freelist_count").fetchone()[0] * ps
+        return {"bytes": total, "free": free}
+
+    def compact(self):
+        """回收删除记录留下的空间、合并全文索引碎片。"""
+        if self.has_fts:
+            self.conn.execute("INSERT INTO files_fts(files_fts) VALUES ('optimize')")
+            self.conn.execute("INSERT INTO files_cjk(files_cjk) VALUES ('optimize')")
+        self.conn.commit()
+        self.conn.execute("VACUUM")
+        self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    def close(self):
+        self.conn.close()
+
+    def commit(self):
+        self.conn.commit()
+
+    def get_meta(self, k, default=None):
+        r = self.conn.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
+        return r[0] if r else default
+
+    def set_meta(self, k, v):
+        self.conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)", (k, str(v)))
+        self.conn.commit()
+
+    # ---------------- 写入 ----------------
+    def state_map(self):
+        """path → (id, size, mtime, method, note)，增量更新时用来判断文件是否变化、是否需要重读。"""
+        return {r[0]: (r[1], r[2], r[3], r[4], r[5]) for r in
+                self.conn.execute("SELECT path, id, size, mtime, method, note FROM files")}
+
+    def _meta_text(self, row):
+        vals = [row[c] for c in ("alias", "remark") + AI_COLS]
+        return " ".join(v for v in vals if v)
+
+    def _sync_fts(self, fid):
+        if not self.has_fts:
+            return
+        row = self.conn.execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone()
+        self.conn.execute("DELETE FROM files_fts WHERE rowid=?", (fid,))
+        self.conn.execute("DELETE FROM files_cjk WHERE rowid=?", (fid,))
+        if row is not None:
+            self._insert_fts(row)
+
+    def _insert_fts(self, row):
+        name, meta, content = row["name"], self._meta_text(row), row["content"] or ""
+        self.conn.execute("INSERT INTO files_fts(rowid, name, meta) VALUES (?,?,?)", (row["id"], name, meta))
+        self.conn.execute("INSERT INTO files_cjk(rowid, name, meta, content) VALUES (?,?,?,?)",
+                          (row["id"], cjk_split(name), cjk_split(meta), cjk_split(content)))
+
+    def upsert(self, path, size, mtime, kind, method, conf, content, note, needs_review, fid=None):
+        name = os.path.basename(path.rstrip("\\/")) or path
+        ext = os.path.splitext(name)[1].lower() if kind != "文件夹" else ""
+        now = time.time()
+        if fid is None:
+            r = self.conn.execute("SELECT id FROM files WHERE path=?", (path,)).fetchone()
+            fid = r["id"] if r else None
+        if fid is not None:
+            prev = self.conn.execute("SELECT content, ai_at, needs_review FROM files WHERE id=?",
+                                     (fid,)).fetchone()
+            if prev and prev["ai_at"] and (prev["content"] or "") == (content or ""):
+                # 只是修改时间变了、内容没变：保留 AI 整理结果
+                self.conn.execute(
+                    "UPDATE files SET name=?, ext=?, kind=?, size=?, mtime=?, method=?, ocr_conf=?,"
+                    " note=?, indexed_at=? WHERE id=?",
+                    (name, ext, kind, size, mtime, method, conf, note, now, fid))
+            else:
+                # 文件内容变了：旧的 AI 结果作废（别名、备注保留）
+                self.conn.execute(
+                    "UPDATE files SET name=?, ext=?, kind=?, size=?, mtime=?, method=?, ocr_conf=?,"
+                    " content=?, note=?, needs_review=?, indexed_at=?,"
+                    " ai_title=NULL, ai_type=NULL, ai_people=NULL, ai_date=NULL,"
+                    " ai_summary=NULL, ai_keywords=NULL, ai_fixes=NULL, ai_at=NULL WHERE id=?",
+                    (name, ext, kind, size, mtime, method, conf, zip_text(content), note, needs_review, now, fid))
+        else:
+            fid = self.conn.execute(
+                "INSERT INTO files(path, name, ext, kind, size, mtime, method, ocr_conf, content,"
+                " note, needs_review, indexed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (path, name, ext, kind, size, mtime, method, conf, zip_text(content), note,
+                 needs_review, now)).lastrowid
+        self._sync_fts(fid)
+        return fid
+
+    def set_ai(self, fid, data):
+        sets = ", ".join("%s=?" % c for c in AI_COLS)
+        self.conn.execute("UPDATE files SET %s, ai_at=?, needs_review=0 WHERE id=?" % sets,
+                          [data.get(c) for c in AI_COLS] + [time.time(), fid])
+        self._sync_fts(fid)
+        self.conn.commit()
+
+    def set_user(self, fid, alias, remark, needs_review=None):
+        if needs_review is None:
+            self.conn.execute("UPDATE files SET alias=?, remark=? WHERE id=?",
+                              (alias or None, remark or None, fid))
+        else:
+            self.conn.execute("UPDATE files SET alias=?, remark=?, needs_review=? WHERE id=?",
+                              (alias or None, remark or None, int(needs_review), fid))
+        self._sync_fts(fid)
+        self.conn.commit()
+
+    def get_by_path(self, path):
+        r = self.conn.execute("SELECT id, size, mtime FROM files WHERE path=?", (path,)).fetchone()
+        return (r[0], r[1], r[2]) if r else None
+
+    def remove_path(self, path):
+        """移除一个路径；若是文件夹，连同其下所有记录一起移除。返回移除条数。"""
+        p = path.rstrip("\\/")
+        like = p.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        ids = [r[0] for r in self.conn.execute(
+            "SELECT id FROM files WHERE path=? OR path LIKE ? ESCAPE '!' OR path LIKE ? ESCAPE '!'",
+            (p, like + "/%", like + "\\%"))]
+        if ids:
+            self.remove_ids(ids)
+        return len(ids)
+
+    def remove_ids(self, ids):
+        for fid in ids:
+            self.conn.execute("DELETE FROM files WHERE id=?", (fid,))
+            if self.has_fts:
+                self.conn.execute("DELETE FROM files_fts WHERE rowid=?", (fid,))
+                self.conn.execute("DELETE FROM files_cjk WHERE rowid=?", (fid,))
+        self.conn.commit()
+
+    # ---------------- 读取 ----------------
+    def get(self, fid):
+        return self.conn.execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone()
+
+    def get_many(self, ids):
+        out = []
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            rows = self.conn.execute("SELECT * FROM files WHERE id IN (%s)" % ",".join("?" * len(chunk)),
+                                     chunk).fetchall()
+            by = {r["id"]: r for r in rows}
+            out += [by[x] for x in chunk if x in by]
+        return out
+
+    def stats(self):
+        r = self.conn.execute(
+            "SELECT COUNT(*) n, SUM(kind='文件夹') dirs, SUM(method IN ('ocr','mixed')) ocr,"
+            " SUM(method IN ('text','ocr','mixed')) content, SUM(needs_review) rev,"
+            " SUM(ai_at IS NOT NULL) ai, SUM(method='error') err FROM files").fetchone()
+        return {k: (r[k] or 0) for k in ("n", "dirs", "ocr", "content", "rev", "ai", "err")}
+
+    def ids_needing_ai(self, only_review=True, skip_exts=()):
+        if only_review:
+            q = "SELECT id, ext FROM files WHERE needs_review=1 ORDER BY mtime DESC"
+        else:
+            q = ("SELECT id, ext FROM files WHERE ai_at IS NULL AND method IN ('text','ocr','mixed')"
+                 " AND content IS NOT NULL AND length(content)>0 ORDER BY mtime DESC")
+        skip = set(skip_exts or ())
+        return [r["id"] for r in self.conn.execute(q) if (r["ext"] or "") not in skip]
+
+    # ---------------- 搜索 ----------------
+    def _text_clause(self, v, scope):
+        """scope: all / name / content"""
+        parts, params = [], []
+        if scope in ("all", "name"):
+            c, p = self._name_clause(v)
+            parts.append(c)
+            params += p
+        if scope in ("all", "content"):
+            c, p = self._content_clause(v)
+            parts.append(c)
+            params += p
+        return (parts[0] if len(parts) == 1 else "(" + " OR ".join(parts) + ")"), params
+
+    def _name_clause(self, v):
+        """文件名、别名、备注、AI 结果：任意片段。"""
+        if self.has_fts and len(v) >= 3:
+            return ("f.id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?)",
+                    ['"%s"' % v.replace('"', '""')])
+        if self.has_fts and _ALL_CJK_RE.match(v):
+            return ("f.id IN (SELECT rowid FROM files_cjk WHERE files_cjk MATCH ?)",
+                    ['{name meta} : "%s"' % " ".join(v)])
+        like = "%" + _like_escape(v) + "%"
+        return ("(" + " OR ".join("COALESCE(%s,'') LIKE ? ESCAPE '\\'" % c for c in NAME_LIKE_COLS) + ")",
+                [like] * len(NAME_LIKE_COLS))
+
+    def _content_clause(self, v):
+        """文件内容：中文短语精确匹配，英文、数字从词的开头匹配。"""
+        q = _phrase(v) if self.has_fts else None
+        if q:
+            return "f.id IN (SELECT rowid FROM files_cjk WHERE files_cjk MATCH ?)", ["content : " + q]
+        return "COALESCE(unz(f.content),'') LIKE ? ESCAPE '\\'", ["%" + _like_escape(v) + "%"]
+
+    def _term_clause(self, t, scope):
+        k, v = t.kind, t.value
+        if k == "text":
+            c, p = self._text_clause(v, scope)
+        elif k == "name":
+            c, p = self._text_clause(v, "name")
+        elif k == "content":
+            c, p = self._text_clause(v, "content")
+        elif k == "wild":
+            pat = _like_escape(v).replace("*", "%").replace("?", "_")
+            c, p = "(f.name LIKE ? ESCAPE '\\' OR COALESCE(f.alias,'') LIKE ? ESCAPE '\\')", [pat, pat]
+        elif k in ("path", "pathkw"):
+            c, p = ("replace(f.path, '\\', '/') LIKE ? ESCAPE '\\'",
+                    ["%" + _like_escape(v.replace("\\", "/")) + "%"])
+        elif k == "ext":
+            c, p = "f.ext IN (%s)" % ",".join("?" * len(v)), list(v)
+        elif k == "kindf":
+            c, p = "f.kind=?", [v]
+        elif k == "file":
+            c, p = "f.kind!='文件夹'", []
+        elif k == "folder":
+            c, p = "f.kind='文件夹'", []
+        elif k == "size":
+            lo, hi = v
+            parts, p = ["f.kind!='文件夹'"], []
+            if lo is not None:
+                parts.append("f.size>=?")
+                p.append(lo)
+            if hi is not None:
+                parts.append("f.size<=?")
+                p.append(hi)
+            c = "(" + " AND ".join(parts) + ")"
+        elif k == "dm":
+            lo, hi = v
+            parts, p = [], []
+            if lo is not None:
+                parts.append("f.mtime>=?")
+                p.append(lo)
+            if hi is not None:
+                parts.append("f.mtime<?")
+                p.append(hi)
+            c = "(" + (" AND ".join(parts) or "1") + ")"
+        elif k == "review":
+            c, p = "f.needs_review=1", []
+        elif k == "ai":
+            c, p = "f.ai_at IS NOT NULL", []
+        else:
+            c, p = "1", []
+        if t.neg:
+            c = "NOT COALESCE((%s), 0)" % c
+        return c, p
+
+    def build_where(self, groups, scope="all", kind=None, review_only=False):
+        where, params = [], []
+        for g in groups:
+            cs, ps = [], []
+            for t in g:
+                c, p = self._term_clause(t, scope)
+                cs.append(c)
+                ps += p
+            where.append(cs[0] if len(cs) == 1 else "(" + " OR ".join(cs) + ")")
+            params += ps
+        if kind:
+            where.append("f.kind=?")
+            params.append(kind)
+        if review_only:
+            where.append("f.needs_review=1")
+        return (" WHERE " + " AND ".join(where)) if where else "", params
+
+    def search(self, query="", scope="all", kind=None, review_only=False, must=None,
+               any_terms=None, sort="auto", desc=None, limit=2000):
+        """返回 (rows, 高亮词, 总数, 耗时毫秒)。query 支持 Everything 风格语法（见 query.py）。"""
+        t0 = time.perf_counter()
+        groups = Q.parse(query)
+        for m in must or []:
+            groups.append([Q.Term("text", m)])
+        if any_terms:
+            groups.append([Q.Term("text", a) for a in any_terms])
+        terms = Q.text_terms(groups)
+        where, params = self.build_where(groups, scope, kind, review_only)
+        total = self.conn.execute("SELECT COUNT(*) FROM files f" + where, params).fetchone()[0]
+
+        snip_terms = ([x for x in terms if x][:4] + ["", "", "", ""])[:4]
+        cols = ("f.id, f.path, f.name, f.ext, f.kind, f.size, f.mtime, f.method, f.ocr_conf,"
+                " f.needs_review, f.alias, f.ai_title, f.ai_type, f.ai_people, f.ai_date, f.note")
+        # 摘要：依次找前几个关键词，取最先命中的那个词在内容里出现位置的前后一段。
+        # 文字是压缩保存的，只给排在前面的结果解压取摘要，保证边输入边出结果。
+        snip = "NULL AS snip"
+        if sort == "auto":
+            sort = "relevance" if terms else "mtime"
+        if sort == "relevance":
+            sql = ("SELECT %s, %s, (f.content IS NOT NULL) AS hasc FROM files f%s ORDER BY f.mtime DESC LIMIT ?"
+                   % (cols, snip, where))
+            rows = self.conn.execute(sql, params + [max(limit * 3, 3000)]).fetchall()
+            rows = sorted(rows, key=lambda r: -_score(r, terms))[:limit]
+            rows = self._add_snips(rows, snip_terms) if terms else rows
+        else:
+            col = SORT_COLS.get(sort, "f.mtime")
+            if desc is None:
+                desc = sort in ("mtime", "size")
+            order = "%s %s, f.name" % (col, "DESC" if desc else "ASC")
+            if sort == "name":
+                order = "f.name COLLATE NOCASE %s" % ("DESC" if desc else "ASC")
+            sql = "SELECT %s, %s FROM files f%s ORDER BY %s LIMIT ?" % (cols, snip, where, order)
+            rows = self.conn.execute(sql, params + [limit]).fetchall()
+            rows = self._add_snips(rows, snip_terms) if terms else rows
+        return rows, terms, total, (time.perf_counter() - t0) * 1000
+
+    SNIP_ROWS = 300      # 只给前 300 条结果取摘要（往下翻的很少）
+
+    def _add_snips(self, rows, snip_terms):
+        ids = [r["id"] for r in rows[:self.SNIP_ROWS]]
+        snips = {}
+        if self.has_fts and ids:
+            # 只给内容里有关键词的结果取摘要（只是文件名命中的，不必解压全文）
+            qs = [q for q in (_phrase(t) for t in snip_terms if t) if q]
+            if qs:
+                hit = set()
+                for q in qs:
+                    for i in range(0, len(ids), 500):
+                        chunk = ids[i:i + 500]
+                        hit.update(r[0] for r in self.conn.execute(
+                            "SELECT rowid FROM files_cjk WHERE files_cjk MATCH ? AND rowid IN (%s)"
+                            % ",".join("?" * len(chunk)), ["content : " + q] + chunk))
+                ids = [x for x in ids if x in hit]
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            for fid, s in self.conn.execute(
+                    "SELECT id, snip(content, ?, ?, ?, ?) FROM files WHERE id IN (%s) AND content IS NOT NULL"
+                    % ",".join("?" * len(chunk)), snip_terms + chunk):
+                snips[fid] = s
+        return [_Row(r, snip=snips.get(r["id"])) for r in rows]
+
+    def all_ids(self, query="", scope="all", kind=None, review_only=False, must=None, any_terms=None):
+        groups = Q.parse(query)
+        for m in must or []:
+            groups.append([Q.Term("text", m)])
+        if any_terms:
+            groups.append([Q.Term("text", a) for a in any_terms])
+        where, params = self.build_where(groups, scope, kind, review_only)
+        return [r[0] for r in self.conn.execute("SELECT f.id FROM files f" + where, params)]
+
+
+class _Row(dict):
+    """和 sqlite3.Row 一样可以 r["列名"]、r.keys()。"""
+    def __init__(self, r, **extra):
+        super().__init__(zip(r.keys(), tuple(r)))
+        self.update(extra)
+
+
+def _score(row, terms):
+    s = 0.0
+    name = (row["alias"] or "") + " " + (row["ai_title"] or "") + " " + row["name"]
+    low = name.lower()
+    for t in terms:
+        tl = t.lower()
+        if tl in low:
+            s += 10
+            if row["name"].lower().startswith(tl):
+                s += 3
+        if t in (row["ai_people"] or "") or t in (row["ai_type"] or ""):
+            s += 6
+    if row["hasc"] if "hasc" in row.keys() else row["snip"]:
+        s += 2
+    if row["kind"] == "文件夹":
+        s -= 1
+    return s
+
+
+def snippet(row, terms, width=40):
+    s = row["snip"] if "snip" in row.keys() else None
+    if s:
+        return re.sub(r"\s+", " ", s).strip()
+    return row["note"] or ""

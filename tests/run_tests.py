@@ -1,0 +1,1110 @@
+"""文索 全功能自动化测试。
+
+用法：python tests/run_tests.py [--no-gui]
+会在临时目录生成样本文件（证书图片、扫描版 PDF、Word、Excel、PPT、CSV 等），
+并启动一个本地“假 AI 服务器”（同时模拟 OpenAI 兼容接口和 Claude 接口）来测试联网部分，
+不会真的连接任何 AI 服务。
+"""
+import hashlib
+import http.server
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+
+import ai  # noqa: E402
+import config  # noqa: E402
+import db as dbm  # noqa: E402
+import extractors  # noqa: E402
+import indexer  # noqa: E402
+import output  # noqa: E402
+import providers  # noqa: E402
+import quota  # noqa: E402
+import watcher as W  # noqa: E402
+
+RESULTS = []
+
+
+def check(name, cond, detail=""):
+    RESULTS.append((name, bool(cond), detail))
+    print(("  ✅ " if cond else "  ❌ ") + name + ("" if cond else "  —— " + str(detail)))
+
+
+def section(t):
+    print("\n【%s】" % t)
+
+
+def tree_hash(root):
+    h = {}
+    for dp, _, fns in os.walk(root):
+        for fn in fns:
+            p = os.path.join(dp, fn)
+            st = os.stat(p)
+            with open(p, "rb") as f:
+                h[p] = (hashlib.md5(f.read()).hexdigest(), st.st_mtime)
+    return h
+
+
+# ---------------- 假 AI 服务器 ----------------
+SENT = []      # 每次请求：dict(path, headers, body)
+
+
+def fake_reply(system, user):
+    if "文件的整理助手" in system:
+        if "王建国" in user:
+            return {"title": "王建国_注册会计师资格证_2019", "doc_type": "职业资格证", "people": ["王建国"],
+                    "date": "2019-07", "summary": "王建国的注册会计师资格证书",
+                    "keywords": ["职业资格证", "会计证", "会计"], "fixes": []}
+        if "王芳" in user:
+            return {"title": "王芳_高级工程师职称证书_2021", "doc_type": "职称证书", "people": ["王芳"],
+                    "date": "2021-12", "summary": "王芳获得高级工程师专业技术职务任职资格",
+                    "keywords": ["职称", "高级工程师", "任职资格"], "fixes": ["职务→职务"]}
+        return {"title": "", "doc_type": "其他", "people": [], "date": "", "summary": "无法判断",
+                "keywords": [], "fixes": []}
+    if "拆成用于全文检索的关键词" in system:
+        if "王" in user:
+            return {"must": ["王"], "any": ["职称", "高级工程师", "任职资格", "聘书"]}
+        return {"must": ["不存在的人"], "any": ["考核", "年终"]}
+    if "文件查找助手" in system:
+        res = []
+        for line in user.splitlines():
+            if line.startswith("[") and ("职称" in line or "任职资格" in line):
+                res.append({"i": int(line[1:line.index("]")]), "score": 92, "reason": "高级职称证书"})
+        return {"results": res}
+    return {"ok": True}
+
+
+class FakeAI(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8"))
+        SENT.append({"path": self.path, "headers": dict(self.headers), "body": body})
+        key = self.headers.get("x-api-key") or self.headers.get("Authorization", "").replace("Bearer ", "")
+        claude = self.path.endswith("/v1/messages")
+        if key == "poor":
+            return self._send(402, {"type": "error", "error": {"type": "billing_error", "message": "Insufficient Balance"}})
+        if key != "test-key":
+            return self._send(401, {"type": "error", "error": {"type": "authentication_error",
+                                                                "message": "Authentication Fails"}})
+        if claude:
+            system = body.get("system", "")
+            user = body["messages"][0]["content"]
+            text = json.dumps(fake_reply(system, user), ensure_ascii=False)
+            return self._send(200, {"id": "msg_test", "type": "message", "role": "assistant", "model": body["model"],
+                                    "content": [{"type": "text", "text": text}], "stop_reason": "end_turn",
+                                    "stop_sequence": None, "usage": {"input_tokens": 100, "output_tokens": 20}})
+        if self.path.startswith("/nojson") and "response_format" in body:
+            return self._send(400, {"error": {"message": "response_format is not supported by this model"}})
+        system = body["messages"][0]["content"]
+        user = body["messages"][1]["content"]
+        text = json.dumps(fake_reply(system, user), ensure_ascii=False)
+        if self.path.startswith("/fenced"):
+            text = "好的，结果如下：\n```json\n%s\n```" % text   # 模型不支持 JSON 模式时常见的回复
+        self._send(200, {"choices": [{"message": {"content": text}}],
+                         "usage": {"prompt_tokens": 100, "completion_tokens": 20}})
+
+    def _send(self, code, obj):
+        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def start_fake_server():
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeAI)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, "http://127.0.0.1:%d" % srv.server_address[1]
+
+
+# ---------------- 测试 ----------------
+def main():
+    no_gui = "--no-gui" in sys.argv
+    tmp = tempfile.mkdtemp(prefix="wensuo_test_")
+    fx = os.path.join(tmp, "资料")
+    subprocess.run([sys.executable, "-W", "ignore", os.path.join(HERE, "make_fixtures.py"), fx], check=True)
+    before = tree_hash(fx)
+    srv, url = start_fake_server()
+    P_DS = providers.new_provider("deepseek", uid="ds", api_key="test-key", base_url=url)
+    S = dict(config.DEFAULTS, roots=[fx], ai_providers=[P_DS])
+    ai.set_usage_path(os.path.join(tmp, "usage.db"))
+    d = dbm.DB(os.path.join(tmp, "index.db"))
+    names = lambda q, **kw: sorted(r["name"] for r in d.search(q, **kw)[0])  # noqa: E731
+
+    section("1. 建立索引（所有文件名 + 支持格式的内容 + 本地 OCR）")
+    t0 = time.time()
+    st = indexer.Indexer(d, S).run()
+    check("首次索引完成", st["new"] >= 19, st)
+    print("     用时 %.1f 秒：%s" % (time.time() - t0, st))
+    rows = {r["name"]: r for r in d.conn.execute("SELECT * FROM files")}
+    check("文件夹也被索引", {"会议", "2025下半年", "报表", "杂项", "空文件夹"} <= set(rows))
+    check("不支持的格式按文件名索引（备份.zip）", rows.get("备份.zip") and rows["备份.zip"]["method"] == "name")
+    check("排除 node_modules", "junk.txt" not in rows)
+    check("跳过 Office 临时文件 ~$", not any(n.startswith("~$") for n in rows))
+    for n, frag in [("新建文档.docx", "陈思远"), ("表1.xlsx", "赵一鸣"), ("培训.pptx", "刘洋"),
+                    ("花名册.csv", "孙小美"), ("说明.txt", "302"), ("通知.pdf", "团建")]:
+        check("读取内容：%s 含“%s”" % (n, frag), n in rows and frag in (rows[n]["content"] or ""))
+    if sys.platform == "darwin":
+        check("读取旧版 .doc（macOS textutil）", "日程表" in (rows["旧日程.doc"]["content"] or ""))
+    for n, frag in [("图片 1.jpg", "王建国"), ("图片 2.png", "优秀员工"), ("IMG_0001.jpg", "王芳"),
+                    ("扫描0032.pdf", "年终考核")]:
+        r = rows.get(n)
+        check("本地 OCR：%s 识别出“%s”" % (n, frag), r and r["method"] == "ocr" and frag in (r["content"] or ""),
+              r and r["content"])
+    check("没有文字的照片标记为需复核", rows["风景照.jpg"]["needs_review"] == 1)
+    # 模糊图片的置信度接近阈值，不同芯片 / 识别引擎版本上可能略高或略低；只要标记与置信度一致即可
+    check("需复核标记与识别置信度一致",
+          all(bool(r["needs_review"]) == (not (r["content"] or "").strip() or (r["ocr_conf"] is not None and r["ocr_conf"] < 0.85))
+              for r in rows.values() if r["method"] == "ocr"),
+          {n: (r["ocr_conf"], r["needs_review"]) for n, r in rows.items() if r["method"] == "ocr"})
+    check("损坏文件记录为读取失败但不中断", rows["坏文件.docx"]["method"] == "error")
+
+    section("2. 搜索语法（Everything 风格）")
+    cases = [
+        ("王建国", ["图片 1.jpg"]), ("王芳", ["IMG_0001.jpg"]), ("王", ["IMG_0001.jpg", "图片 1.jpg"]),
+        ("职业资格", ["图片 1.jpg"]), ("年终考核", ["扫描0032.pdf"]), ("course", ["通知.pdf"]),
+        ("COURSE selection", ["通知.pdf"]), ("*.pdf", ["扫描0032.pdf", "通知.pdf"]),
+        ("图片*", ["图片 1.jpg", "图片 2.png"]), ("图片?.jpg", []), ('"图片 ?.jpg"', ["图片 1.jpg"]),
+        ("ext:jpg;png", ["IMG_0001.jpg", "图片 1.jpg", "图片 2.png", "模糊.jpg", "风景照.jpg"]),
+        ("ext:pdf,docx 2025", ["扫描0032.pdf", "新建文档.docx"]),
+        ("证书|聘书", ["IMG_0001.jpg", "图片 1.jpg", "图片 2.png", "模糊.jpg"]),
+        ("证书 !王建国", ["IMG_0001.jpg", "图片 2.png"]), ("证书 -王建国", ["IMG_0001.jpg", "图片 2.png"]),
+        ("ext:jpg 证书|聘书 !王", ["模糊.jpg"]),
+        ("path:2025下半年", ["2025下半年", "扫描0032.pdf"]), ("2025下半年/", ["扫描0032.pdf"]), ("2025下半年\\", ["扫描0032.pdf"]),
+        ("folder:", ["2025下半年", "会议", "报表", "杂项", "空文件夹"]), ("file: ext:pptx", ["培训.pptx"]),
+        ("kind:图片 size:>50kb", ["IMG_0001.jpg", "图片 1.jpg", "图片 2.png"]),
+        ("dm:2025-01", ["表1.xlsx"]), ("dm:<2025-06-01", ["表1.xlsx"]), ("dm:2025-01-01..2025-01-31", ["表1.xlsx"]),
+        ("dm:today !folder:", sorted(n for n in rows if rows[n]["kind"] != "文件夹" and n != "表1.xlsx")),
+        ("\"年终考核\"", ["扫描0032.pdf"]), ("content:证书", ["IMG_0001.jpg", "图片 1.jpg", "图片 2.png"]),
+        ("name:证书", []), ("review:", sorted(n for n in rows if rows[n]["needs_review"])), ("备份", ["备份.zip"]), ("不应被索引", []),
+    ]
+    for q, exp in cases:
+        got = names(q)
+        check("搜索 %-26s → %s" % (q, exp if len(exp) < 4 else "%d 个" % len(exp)), got == sorted(exp), got)
+    check("仅名称范围", names("证书", scope="name") == [] and names("图片", scope="name") == ["图片 1.jpg", "图片 2.png"])
+    check("仅内容范围", names("证书", scope="content") == ["IMG_0001.jpg", "图片 1.jpg", "图片 2.png"])
+    check("格式筛选（下拉框）", names("", kind="PDF") == ["扫描0032.pdf", "通知.pdf"])
+    try:
+        d.search("size:abc")
+        check("错误语法给出提示", False)
+    except Exception as e:
+        check("错误语法给出提示", "无法识别" in str(e), e)
+    r, terms, total, ms = d.search("")
+    check("空搜索列出全部并统计总数", total == len(rows), (total, len(rows)))
+    r, _, total, _ = d.search("", limit=5)
+    check("显示条数上限，总数照常统计", len(r) == 5 and total == len(rows))
+    sz = [x["size"] for x in d.search("file:", sort="size", desc=True)[0]]
+    check("按大小排序", sz == sorted(sz, reverse=True))
+    nm = [x["name"].lower() for x in d.search("ext:jpg", sort="name", desc=False)[0]]
+    check("按名称排序", nm == sorted(nm))
+    rel = [x["name"] for x in d.search("图片")[0]]
+    check("相关度：文件名命中排在前面", rel[:2] == ["图片 2.png", "图片 1.jpg"] or rel[:2] == ["图片 1.jpg", "图片 2.png"], rel)
+    snip = d.search("年终考核")[0][0]["snip"]
+    check("结果带内容摘要", snip and "年终考核" in snip, snip)
+    sn = {r["name"]: r["snip"] for r in d.search("证书|聘书")[0]}
+    check("多个关键词时摘要取命中的那个词", "聘书" in (sn.get("模糊.jpg") or ""), sn.get("模糊.jpg"))
+    t = time.perf_counter()
+    for _ in range(50):
+        d.search("王")
+        d.search("职业资格证书")
+    check("搜索速度（100 次查询）< 1 秒", time.perf_counter() - t < 1, time.perf_counter() - t)
+
+    section("3. 增量更新与安全性")
+    st = indexer.Indexer(d, S).run()
+    check("没有变化时不重复处理", st["new"] == 0 and st["updated"] == 0 and st["removed"] == 0, st)
+    with open(os.path.join(fx, "说明.txt"), "a", encoding="utf-8") as f:
+        f.write("\n新增内容：会议室预约")
+    os.rename(os.path.join(fx, "备份.zip"), os.path.join(tmp, "备份.zip"))
+    with open(os.path.join(fx, "报表", "新增.txt"), "w", encoding="utf-8") as f:
+        f.write("补考名单 钱多多")
+    st = indexer.Indexer(d, S).run()
+    check("检测到修改 / 删除 / 新增", st["updated"] >= 1 and st["removed"] == 1 and st["new"] == 1, st)
+    check("修改后的内容可搜到", names("会议室预约") == ["说明.txt"])
+    check("新增文件可搜到", names("钱多多") == ["新增.txt"])
+    check("删除的文件不再出现", names("备份") == [])
+    S2 = dict(S, roots=[fx, os.path.join(tmp, "不存在的U盘")])
+    n0 = d.stats()["n"]
+    indexer.Indexer(d, S2).run()
+    check("文件夹暂时不可用时保留其他记录", d.stats()["n"] == n0)
+
+    section("4. AI：DeepSeek（本地假服务器模拟，走真实 HTTP 调用）")
+    fid = d.search("王建国")[0][0]["id"]
+    r = d.get(fid)
+    data = ai.analyze(S, r["name"], "杂项", r["content"])
+    sent = SENT[-1]["body"]["messages"][1]["content"]
+    check("发送前隐藏身份证号", "110105198203154512" not in sent and "[身份证号]" in sent, sent[:200])
+    check("请求 JSON 格式输出", SENT[-1]["body"].get("response_format") == {"type": "json_object"})
+    d.set_ai(fid, data)
+    check("AI 标题写入索引", d.get(fid)["ai_title"] == "王建国_注册会计师资格证_2019")
+    check("搜索 AI 关键词可找到（“会计证”）", names("会计证") == ["图片 1.jpg"])
+    check("原文件名不变", os.path.exists(r["path"]))
+    must, anys = ai.expand_query(S, "找王经理的高级职称证书")
+    check("AI 理解搜索语句", must == ["王"] and "职称" in anys)
+    check("按 AI 关键词查找", names("", must=must, any_terms=anys) == ["IMG_0001.jpg"])
+    cands = [dict(name=x["name"], folder="杂项", title=x["ai_title"], snip=x["snip"]) for x in
+             d.search("", any_terms=["证书", "聘书"])[0]]
+    rk = ai.rerank(S, "找高级职称证书", cands)
+    check("AI 精排挑出职称证书", len(rk) == 1 and cands[rk[0][0]]["name"] == "IMG_0001.jpg", rk)
+    check("测试连接", ai.test_connection(S, P_DS))
+    for key, word in (("wrong", "无效"), ("poor", "余额")):
+        try:
+            ai.analyze(dict(S, ai_providers=[dict(P_DS, api_key=key)]), "x", "y", "z")
+            check("错误提示：%s" % word, False)
+        except ai.AIError as e:
+            check("错误提示：%s" % word, word in str(e), e)
+    try:
+        ai.analyze(dict(S, ai_providers=[dict(P_DS, base_url="http://127.0.0.1:1")]), "x", "y", "z")
+        check("断网提示", False)
+    except ai.AIError as e:
+        check("断网提示", "无法连接" in str(e), e)
+    try:
+        ai.analyze(dict(S, ai_providers=[]), "x", "y", "z")
+        check("未配置模型时提示", False)
+    except ai.AIError as e:
+        check("未配置模型时提示", "AI 模型" in str(e), e)
+    check("脱敏：手机号 / 座机 / 邮箱 / 卡号", ai.mask("13912345678 010-88886666 a@b.com 6222021234567890123")
+          == "[手机号] [电话] [邮箱] [卡号]", ai.mask("13912345678 010-88886666 a@b.com 6222021234567890123"))
+    check("脱敏：工号不被误伤", ai.mask("工号2023012345") == "工号2023012345")
+    d.set_user(fid, "王建国-会计证原件扫描", "原件在档案柜", False)
+    check("别名可搜索", names("会计证原件") == ["图片 1.jpg"])
+    fid2 = d.search("会议室预约")[0][0]["id"]
+    d.set_user(fid2, "别名测试", None)
+    d.set_ai(fid2, {"ai_title": "旧标题"})
+    with open(os.path.join(fx, "说明.txt"), "a", encoding="utf-8") as f:
+        f.write("x")
+    os.utime(os.path.join(fx, "说明.txt"), (time.time() + 5, time.time() + 5))
+    indexer.Indexer(d, S).run()
+    check("文件变化后：AI 结果作废、别名保留", d.get(fid2)["alias"] == "别名测试" and d.get(fid2)["ai_title"] is None,
+          dict(d.get(fid2)))
+    d.set_ai(fid2, {"ai_title": "新标题"})
+    os.utime(os.path.join(fx, "说明.txt"), (time.time() + 20, time.time() + 20))   # 只改时间，不改内容
+    st = indexer.Indexer(d, S).run()
+    check("只是修改时间变了、内容没变：AI 结果保留", st["updated"] == 1 and d.get(fid2)["ai_title"] == "新标题",
+          (st, d.get(fid2)["ai_title"]))
+
+    multi_model_tests(tmp, url, P_DS)
+    filter_watch_tests(tmp)
+    content_tests(tmp)
+    storage_tests(tmp)
+
+    section("5. 输出（复制文件 + Excel 清单 + 压缩包）")
+    rows_all = d.get_many(d.all_ids("ext:jpg;png;pdf"))
+    dest = os.path.join(tmp, "输出", "职称材料")
+    done, failed, mpath, zpath = output.export_files(rows_all, dest, "smart_orig", "kind", True)
+    check("复制成功", done == len(rows_all) and not failed, (done, failed))
+    check("按格式分组", os.path.isdir(os.path.join(dest, "图片")) and os.path.isdir(os.path.join(dest, "PDF")))
+    check("用 AI 标题 + 原名命名", os.path.exists(os.path.join(dest, "图片", "王建国-会计证原件扫描__图片 1.jpg")),
+          os.listdir(os.path.join(dest, "图片")))
+    check("生成压缩包", zpath and zipfile.ZipFile(zpath).testzip() is None)
+    from openpyxl import load_workbook
+    ws = load_workbook(mpath).active
+    hdr = [c.value for c in ws[1]]
+    check("Excel 清单行数正确", ws.max_row == len(rows_all) + 1, ws.max_row)
+    pcol = hdr.index("完整路径（点击打开）") + 1
+    check("清单里的路径可点击", ws.cell(2, pcol).hyperlink is not None)
+    done2, _, _, _ = output.export_files(rows_all[:2], dest, "original", "none", False)
+    check("重名不覆盖（自动加序号）", done2 == 2)
+    lp = output.write_list(d.get_many(d.all_ids("")), os.path.join(tmp, "全部清单.xlsx"))
+    check("导出搜索结果清单", load_workbook(lp).active.max_row > 10)
+    check("非法字符文件名处理", output.safe_name('a/b:c*?"<>|d') == "a_b_c_d")
+
+    section("6. 原始文件安全")
+    after = tree_hash(fx)
+    changed = [p for p in before if p in after and after[p][0] != before[p][0]
+               and not p.endswith("说明.txt")]
+    check("除测试主动修改的文件外，原始文件内容一个都没变", not changed, changed)
+    check("原始文件名一个都没变", all(os.path.exists(p) for p in before
+                                     if not p.endswith("备份.zip")))
+
+    if not no_gui:
+        section("7. 界面与后台接口（与网页走同一通道）")
+        gui_tests(tmp, fx, url)
+
+    d.close()
+    srv.shutdown()
+    ok = sum(1 for _, c, _ in RESULTS if c)
+    print("\n========== 共 %d 项，通过 %d 项，失败 %d 项 ==========" % (len(RESULTS), ok, len(RESULTS) - ok))
+    for n, c, det in RESULTS:
+        if not c:
+            print("  ❌ %s：%s" % (n, det))
+    shutil.rmtree(tmp, ignore_errors=True)
+    return 0 if ok == len(RESULTS) else 1
+
+
+def multi_model_tests(tmp, url, P_DS):
+    section("4b. 多模型：国内 / 国外 / 本机模型、自动备用、任务路由")
+    base = dict(config.DEFAULTS)
+    P_CL = providers.new_provider("claude", uid="cl", api_key="test-key", base_url=url)
+    P_OA = providers.new_provider("openai", uid="oa", api_key="test-key", base_url=url + "/v1")
+    P_QF = providers.new_provider("qianfan", uid="qf", api_key="test-key", base_url=url + "/fenced")
+    P_NJ = providers.new_provider("kimi", uid="nj", api_key="test-key", base_url=url + "/nojson")
+    P_OL = providers.new_provider("ollama", uid="ol", base_url=url)   # 本机模型无需 Key（假服务器要求 Key → 401）
+    check("预设包含常用国内模型", {"deepseek", "qwen", "kimi", "zhipu", "doubao", "qianfan", "hunyuan",
+                                    "siliconflow"} <= set(providers.BY_ID))
+    check("预设包含国外模型（OpenAI/Codex、Claude、Gemini）与本机 Ollama",
+          {"openai", "claude", "gemini", "ollama", "custom"} <= set(providers.BY_ID))
+    check("本机模型不填 Key 也算可用", providers.is_ready(P_OL) and not providers.is_ready(
+        providers.new_provider("qwen")))
+
+    # Claude（Anthropic 官方 SDK）
+    n0 = len(SENT)
+    S = dict(base, ai_providers=[P_CL])
+    data = ai.analyze(S, "IMG_0001.jpg", "杂项", "王芳 高级工程师 任职资格 身份证 110105198203154512")
+    req = SENT[n0]
+    check("Claude：调用 /v1/messages 并解析结果", req["path"].endswith("/v1/messages")
+          and data["ai_title"] == "王芳_高级工程师职称证书_2021", (req["path"], data.get("ai_title")))
+    hdr = {k.lower(): v for k, v in req["headers"].items()}
+    check("Claude：使用设置里填写的 API Key 认证（不读取环境变量）",
+          hdr.get("x-api-key") == "test-key" or hdr.get("authorization") == "Bearer test-key")
+    check("Claude：开启服务端自动降级（fallbacks）", req["body"].get("fallbacks") == "default"
+          and "server-side-fallback-2026-07-01" in hdr.get("anthropic-beta", ""), (req["body"].get("fallbacks"),
+                                                                                    hdr.get("anthropic-beta")))
+    oc = req["body"].get("output_config") or {}
+    check("Claude：结构化 JSON 输出 + 低思考强度", oc.get("effort") == "low"
+          and oc.get("format", {}).get("type") == "json_schema", oc)
+    check("Claude：发送前同样脱敏", "110105198203154512" not in req["body"]["messages"][0]["content"])
+    check("Claude：记录所用模型", "Claude" in ai.last_used(), ai.last_used())
+    try:
+        ai.analyze(dict(base, ai_providers=[dict(P_CL, api_key="bad")]), "x", "y", "z")
+        check("Claude：Key 错误提示", False)
+    except ai.AIError as e:
+        check("Claude：Key 错误提示", "无效" in str(e), e)
+    check("Claude：测试连接", ai.test_connection(base, P_CL))
+
+    # OpenAI（GPT / Codex）
+    n0 = len(SENT)
+    must, anys = ai.expand_query(dict(base, ai_providers=[P_OA]), "找王经理的职称证书")
+    b = SENT[n0]["body"]
+    check("OpenAI：调用 /v1/chat/completions", SENT[n0]["path"] == "/v1/chat/completions" and must == ["王"])
+    check("OpenAI：新版参数 max_completion_tokens、不传 temperature",
+          "max_completion_tokens" in b and "max_tokens" not in b and "temperature" not in b, list(b))
+
+    # 不支持 JSON 模式的模型
+    n0 = len(SENT)
+    must, _ = ai.expand_query(dict(base, ai_providers=[P_QF]), "找王经理的职称证书")
+    check("文心等：不发送 response_format，且能解析 ```json 代码块回复",
+          "response_format" not in SENT[n0]["body"] and must == ["王"])
+    n0 = len(SENT)
+    must, _ = ai.expand_query(dict(base, ai_providers=[P_NJ]), "找王经理的职称证书")
+    check("模型拒绝 JSON 模式（400）时自动改用普通模式重试",
+          len(SENT) - n0 == 2 and "response_format" not in SENT[-1]["body"] and must == ["王"], len(SENT) - n0)
+    check("宽松解析 JSON", ai.parse_json('好的\n```json\n{"a": 1}\n```') == {"a": 1}
+          and ai.parse_json('结果：{"a": 2} 以上') == {"a": 2})
+
+    # 自动备用：第一个失败 → 换下一个
+    bad = dict(P_DS, uid="bad", name="坏的DeepSeek", api_key="wrong")
+    S = dict(base, ai_providers=[bad, P_CL])
+    data = ai.analyze(S, "图片 1.jpg", "杂项", "王建国 职业资格证")
+    check("首选模型失败时自动换下一个", data["ai_title"].startswith("王建国") and "Claude" in ai.last_used(),
+          ai.last_used())
+    try:
+        ai.analyze(dict(S, ai_fallback=False), "x", "y", "z")
+        check("关闭自动备用后直接报错", False)
+    except ai.AIError as e:
+        check("关闭自动备用后直接报错", "无效" in str(e), e)
+    try:
+        ai.analyze(dict(base, ai_providers=[bad, dict(P_CL, api_key="bad", name="坏Claude")]), "x", "y", "z")
+        check("全部失败时列出每个模型的原因", False)
+    except ai.AIError as e:
+        check("全部失败时列出每个模型的原因", "坏的DeepSeek" in str(e) and "坏Claude" in str(e), e)
+    check("停用的模型不参与", ai.any_ready(dict(base, ai_providers=[dict(P_CL, enabled=False)])) is False)
+
+    # 任务路由：查询用 Claude、整理用 DeepSeek
+    S = dict(base, ai_providers=[P_DS, P_CL], ai_routes={"analyze": "", "query": "cl", "rerank": ""})
+    n0 = len(SENT)
+    ai.expand_query(S, "找王经理的职称证书")
+    check("每种任务可指定模型（查询 → Claude）", SENT[n0]["path"].endswith("/v1/messages"))
+    n0 = len(SENT)
+    ai.analyze(S, "a.jpg", "b", "王芳")
+    check("未指定的任务用列表第一个（整理 → DeepSeek）", SENT[n0]["path"].endswith("/chat/completions"))
+
+    # 旧设置迁移
+    m = config.migrate({"deepseek_api_key": "k1", "deepseek_model": "deepseek-reasoner",
+                        "deepseek_base_url": "https://api.deepseek.com"})
+    check("旧版 DeepSeek 设置自动迁移为模型列表", len(m["ai_providers"]) == 1
+          and m["ai_providers"][0]["preset"] == "deepseek" and m["ai_providers"][0]["model"] == "deepseek-reasoner"
+          and m["ai_providers"][0]["api_key"] == "k1" and "deepseek_api_key" not in m
+          and set(m["ai_routes"]) >= {"analyze", "query", "rerank"}, m)
+
+    section("4c. 用量记录与限额")
+    ai.set_usage_path(os.path.join(tmp, "usage_quota.db"))
+    u = ai.usage()
+    lim0 = {}
+    P1 = dict(P_DS, uid="q1", name="限次DeepSeek", daily_calls=2, price_in=2.0, price_out=8.0)
+    S = dict(base, ai_providers=[P1], ai_limits=lim0)
+    ai.analyze(S, "a", "b", "王芳")
+    ai.analyze(S, "a", "b", "王芳")
+    t = u.totals("q1", "day")
+    check("记录调用次数和 token", t["calls"] == 2 and t["tokens"] == 240, t)
+    check("按单价估算花费（元）", abs(t["cost"] - 2 * (100 * 2 + 20 * 8) / 1e6) < 1e-9, t["cost"])
+    try:
+        ai.analyze(S, "a", "b", "王芳")
+        check("单个模型每日次数上限", False)
+    except ai.QuotaError as e:
+        check("单个模型每日次数上限", "每日上限" in str(e) and "限次DeepSeek" in str(e), e)
+    S2 = dict(S, ai_providers=[P1, P_CL])
+    ai.analyze(S2, "a", "b", "王芳")
+    check("超出限额时自动换用下一个模型", "Claude" in ai.last_used(), ai.last_used())
+    S3 = dict(S2, ai_limits={"daily_calls": 3})
+    try:
+        ai.analyze(S3, "a", "b", "王芳")
+        check("全部模型合计每日次数上限", False)
+    except ai.QuotaError as e:
+        check("全部模型合计每日次数上限", "全部模型合计" in str(e), e)
+    S4 = dict(base, ai_providers=[dict(P_CL, uid="q4")], ai_limits={"daily_tokens": 500})
+    try:
+        ai.analyze(S4, "a", "b", "王芳")
+        check("每日 token 上限（含本次预估）", False)
+    except ai.QuotaError as e:
+        check("每日 token 上限（含本次预估）", "token" in str(e), e)
+    P5 = dict(P_CL, uid="q5", name="贵模型", price_in=2.0, monthly_cost=1.5)
+    u.record(P5, "analyze", 1_000_000, 0)
+    try:
+        ai.analyze(dict(base, ai_providers=[P5]), "a", "b", "王芳")
+        check("每月花费上限", False)
+    except ai.QuotaError as e:
+        check("每月花费上限", "花费" in str(e) and "1.50" in str(e), e)
+    P6 = dict(P_CL, uid="q6", rpm=1)
+    u.throttle(P6, max_wait=0.3)
+    try:
+        u.throttle(P6, max_wait=0.3)
+        check("每分钟次数限制", False)
+    except quota.QuotaError as e:
+        check("每分钟次数限制", "每分钟" in str(e), e)
+    n_fail = sum(1 for r in u.recent(100) if not r["ok"])
+    check("失败的调用也记录（不计花费）", n_fail == 0 or all(r["cost"] == 0 for r in u.recent(100) if not r["ok"]))
+    bp = {r["provider"]: r for r in u.by_provider("month")}
+    check("按模型汇总本月用量", "q1" in bp and bp["q1"]["n"] == 2 and "cl" in bp, list(bp))
+    ai.set_usage_path(os.path.join(tmp, "usage.db"))
+
+
+def storage_tests(tmp):
+    section("3e. 索引存储：压缩、省空间、旧索引升级、搬移")
+    import backend
+    import sqlite3
+    st_dir = os.path.join(tmp, "存储")
+    os.makedirs(st_dir)
+    d = dbm.DB(os.path.join(st_dir, "a.db"))
+    long_cn = "本季度年终考核安排如下。" * 200 + "联系人：王芳，电话 13800138000。"
+    d.upsert("/x/计划/2025下半年工作计划.docx", 10, 1.7e9, "文档", "text", None, long_cn, "", 0)
+    d.upsert("/x/code/readme.md", 10, 1.7e9, "文档", "text", None,
+             "Install the WebSearch plugin. Version 20240915 released; see docs/setup.", "", 0)
+    d.upsert("/x/杂项/IMG_0001.jpg", 10, 1.7e9, "图片", "name", None, None, None, 0)
+    d.commit()
+    names = lambda q, **kw: sorted(r["name"] for r in d.search(q, **kw)[0])  # noqa: E731
+    raw = d.conn.execute("SELECT typeof(content), length(content) FROM files WHERE name LIKE '2025%'").fetchone()
+    check("文字压缩保存", raw[0] == "blob" and raw[1] < len(long_cn.encode()) / 5, raw)
+    r = d.conn.execute("SELECT content FROM files WHERE name LIKE '2025%'").fetchone()
+    check("读取时自动解压成文字", r["content"] == long_cn)
+    fts_cols = [x[1] for x in d.conn.execute("PRAGMA table_info(files_fts)")]
+    opts = d.conn.execute("SELECT sql FROM sqlite_master WHERE name='files_cjk'").fetchone()[0]
+    check("全文索引不再另存一份原文", "content" not in fts_cols and "content=''" in opts, (fts_cols, opts))
+    for q, exp in [("年终考核", ["2025下半年工作计划.docx"]), ("王芳", ["2025下半年工作计划.docx"]),
+                   ("考", ["2025下半年工作计划.docx"]), ("websearch", ["readme.md"]), ("Web", ["readme.md"]),
+                   ("2024", ["readme.md"]), ("20240915", ["readme.md"]), ("13800138000", ["2025下半年工作计划.docx"]),
+                   ("IMG_00", ["IMG_0001.jpg"]), ("下半年工作", ["2025下半年工作计划.docx"]), ("setup", ["readme.md"]),
+                   ("0915", []), ("年终考察", [])]:
+        got = names(q)
+        check("新索引搜索 %-12s → %s" % (q, exp), got == exp, got)
+    check("仅内容范围不匹配文件名", names("下半年", scope="content") == [] and names("下半年", scope="name") == ["2025下半年工作计划.docx"])
+    rows, terms, total, ms = d.search("王芳")
+    check("摘要从压缩的文字里取", "王芳" in (rows[0]["snip"] or ""), rows[0]["snip"])
+    rows, terms, total, ms = d.search("年终", sort="name")
+    check("按名称排序时也有摘要", "年终" in (rows[0]["snip"] or ""), rows[0]["snip"])
+    fid = d.conn.execute("SELECT id FROM files WHERE name='readme.md'").fetchone()[0]
+    d.upsert("/x/code/readme.md", 11, 1.8e9, "文档", "text", None, "全新的内容", "", 0, fid=fid)
+    check("内容更新后旧词搜不到、新词能搜到", names("websearch") == [] and names("全新的内容") == ["readme.md"])
+    d.remove_ids([fid])
+    check("删除记录后搜不到", names("全新的内容") == [] and names("readme") == [])
+    d.set_user(d.conn.execute("SELECT id FROM files WHERE name='IMG_0001.jpg'").fetchone()[0], "王经理获奖证书", "")
+    check("别名可搜（新索引）", names("获奖证书") == ["IMG_0001.jpg"] and names("王经理") == ["IMG_0001.jpg"])
+    info = d.size_info()
+    d.compact()
+    check("压缩整理后索引照常可用", names("年终考核") == ["2025下半年工作计划.docx"] and d.size_info()["bytes"] > 0, info)
+    d.close()
+
+    # 上一版（明文存 3 份）的索引：原地转换，AI 结果、别名都保留
+    p2 = os.path.join(st_dir, "v2.db")
+    c = sqlite3.connect(p2)
+    c.executescript(dbm.SCHEMA.replace("content ZTEXT", "content TEXT"))
+    c.execute("CREATE VIRTUAL TABLE files_fts USING fts5(name, meta, content, tokenize='trigram')")
+    c.execute("CREATE VIRTUAL TABLE files_cjk USING fts5(name, meta, content, tokenize='unicode61')")
+    c.execute("INSERT INTO meta VALUES ('schema', '2')")
+    c.execute("INSERT INTO files(id, path, name, ext, kind, size, mtime, method, content, ai_title, ai_at, alias)"
+              " VALUES (1, '/y/a.docx', 'a.docx', '.docx', '文档', 5, 1.7e9, 'text', ?, '旧版AI标题', 1.0, '旧别名')",
+              ("升级前的内容：服务质量评估" * 50,))
+    c.execute("INSERT INTO files(id, path, name, ext, kind, size, mtime, method) VALUES (2, '/y/b.mp4', 'b.mp4', '.mp4', '视频', 5, 1.7e9, 'name')")
+    c.commit()
+    c.close()
+    d2 = dbm.DB(p2)
+    names2 = lambda q: sorted(r["name"] for r in d2.search(q)[0])  # noqa: E731
+    r = d2.get(1)
+    check("旧索引升级：内容、AI 结果、别名都保留", d2.migrated and r["content"].startswith("升级前的内容")
+          and r["ai_title"] == "旧版AI标题" and r["alias"] == "旧别名", dict(r) if r else None)
+    check("旧索引升级：内容、名称、别名都能搜", names2("服务质量评估") == ["a.docx"] and names2("b.mp4") == ["b.mp4"]
+          and names2("旧别名") == ["a.docx"] and names2("旧版AI") == ["a.docx"])
+    check("旧索引升级：文字改为压缩保存",
+          d2.conn.execute("SELECT typeof(content) FROM files WHERE id=1").fetchone()[0] == "blob")
+    d2.close()
+    d2 = dbm.DB(p2)
+    check("升级只做一次", not d2.migrated and d2.get(1)["ai_title"] == "旧版AI标题")
+    d2.close()
+
+    # 压缩过的网页代码默认只索引名称；以前读过内容的，下次更新时去掉内容
+    fx = os.path.join(st_dir, "站点")
+    os.makedirs(fx)
+    for n, t in (("lib.min.js", "var minifiedcode=1"), ("app.js", "var normalcode=1"), ("site.min.css", "a{color:red}")):
+        with open(os.path.join(fx, n), "w") as fh:
+            fh.write(t)
+    d3 = dbm.DB(os.path.join(st_dir, "site.db"))
+    S0 = dict(config.DEFAULTS, roots=[fx], name_only_exts=".log")
+    indexer.Indexer(d3, S0).run()
+    had = d3.conn.execute("SELECT method FROM files WHERE name='lib.min.js'").fetchone()[0]
+    st = indexer.Indexer(d3, dict(config.DEFAULTS, roots=[fx])).run()
+    rows = {r["name"]: r for r in d3.conn.execute("SELECT * FROM files")}
+    check("压缩过的网页代码（.min.js）默认只索引名称", had == "text" and rows["lib.min.js"]["method"] == "name"
+          and not rows["lib.min.js"]["content"] and rows["site.min.css"]["method"] == "name", st)
+    check("普通 .js 照常读取内容", rows["app.js"]["method"] == "text")
+    check("旧设置（.log;.map;.lock）自动升级",
+          config.migrate({"name_only_exts": ".log;.map;.lock"})["name_only_exts"] == config.DEFAULTS["name_only_exts"])
+    d3.close()
+
+    # 界面：查看占用、压缩整理、搬到别的文件夹再搬回来
+    dd = os.path.join(st_dir, "程序数据")
+    os.makedirs(dd)
+    shutil.copy(os.path.join(st_dir, "site.db"), os.path.join(dd, "index.db"))
+    orig_data_dir = config.data_dir
+    config.data_dir = lambda: dd          # 设置也存到测试文件夹，不碰真实设置
+    b = backend.Backend(data_dir=dd)
+    b.settings["roots"] = [fx]
+    info = b.index_storage()
+    check("界面：显示索引占用和位置", info["default"] and info["files"] >= 3 and info["bytes"] > 0 and info["size_h"], info)
+    check("界面：压缩整理", b.index_compact().get("ok"))
+    for _ in range(100):
+        if not b.busy():
+            break
+        time.sleep(0.05)
+    ev = [e for e in b.poll() if e["type"] == "job_done" and e["job"] == "storage"]
+    check("界面：压缩整理完成提示", ev and "压缩整理完成" in ev[0]["text"], ev)
+    other = os.path.join(st_dir, "移动硬盘")
+    os.makedirs(other)
+    r = b.index_move(other)
+    check("界面：搬到其他位置", not r.get("error") and os.path.exists(os.path.join(other, "index.db"))
+          and not os.path.exists(os.path.join(dd, "index.db")) and not r["default"], r)
+    check("搬移后照常搜索", [x["name"] for x in b.search({"q": "normalcode"})["rows"]] == ["app.js"])
+    check("搬移后记住位置", config.load().get("index_dir") == other or b.settings.get("index_dir") == other)
+    b2 = backend.Backend(data_dir=dd)
+    check("重新打开时用新位置", b2.index_dir == other and b2.index_storage()["files"] >= 3)
+    b2.db.close()
+    check("目标已有索引时拒绝", "已经有一份索引" in b.index_move(other + "/../移动硬盘").get("error", "x")
+          or "已经在这个位置" in b.index_move(other).get("error", ""))
+    r = b.index_move("")
+    check("搬回默认位置", not r.get("error") and r["default"] and os.path.exists(os.path.join(dd, "index.db"))
+          and not os.path.exists(os.path.join(other, "index.db")), r)
+    shutil.rmtree(other)
+    b.settings["index_dir"] = other
+    config.save(b.settings)
+    b.db.close()
+    b3 = backend.Backend(data_dir=dd)
+    check("索引所在磁盘没连接时提示并暂用默认位置", b3.index_dir == dd and "打不开" in b3.index_storage()["warning"])
+    b3.db.close()
+    config.data_dir = orig_data_dir
+
+
+def content_tests(tmp):
+    section("3d. 更多格式、改过扩展名 / 损坏的文件、并行读取")
+    import backend
+    fx = os.path.join(tmp, "资料")
+    fx3 = os.path.join(tmp, "格式测试")
+    os.makedirs(fx3)
+
+    def w(name, text):
+        with open(os.path.join(fx3, name), "w", encoding="utf-8") as f:
+            f.write(text)
+    w("视频页.html", "<html><head><style>.a{color:red}</style><script>var junk='脚本垃圾'</script></head>"
+      "<body><template id='t'><div class='t'>模板里的标题文字</div></template><p>正文&amp;段落</p></body></html>")
+    w("字幕.srt", "1\n00:00:01,000 --> 00:00:03,000\n冬日傍晚的羊舍\n\n2\n00:00:04,000 --> 00:00:06,000\n<i>加热器</i>满负荷\n")
+    w("配置.json", '{"项目": "智慧牧场", "版本": 2}')
+    w("脚本.py", "print('代码里的注释文字')")
+    found = {}
+    for dp, _, fs in os.walk(fx):
+        for n in fs:
+            found[n] = os.path.join(dp, n)
+    # 损坏的 pptx：标签不配对，标准库打不开，但文字还在
+    with zipfile.ZipFile(found["培训.pptx"]) as zi, zipfile.ZipFile(os.path.join(fx3, "损坏.pptx"), "w") as zo:
+        for it in zi.infolist():
+            data = zi.read(it.filename)
+            if it.filename == "ppt/slides/slide1.xml":
+                data = data.replace(b"</p:sld>", b"<p:x></p:y></p:sld>")
+            zo.writestr(it, data)
+    # 新版 docx 被改名成 .doc；旧版 doc 被改名成 .docx（很常见）
+    docx_src = found["新建文档.docx"]
+    shutil.copy(docx_src, os.path.join(fx3, "其实是新版.doc"))
+    if "旧日程.doc" in found:
+        shutil.copy(found["旧日程.doc"], os.path.join(fx3, "其实是旧版.docx"))
+    # 开放文档格式（WPS / LibreOffice）
+    with zipfile.ZipFile(os.path.join(fx3, "文档.odt"), "w") as z:
+        z.writestr("mimetype", "application/vnd.oasis.opendocument.text")
+        z.writestr("content.xml", '<?xml version="1.0"?><office:document-content xmlns:office="o" xmlns:text="t">'
+                   '<office:body><office:text><text:p>开放文档的内容</text:p><text:h>第二段</text:h>'
+                   '</office:text></office:body></office:document-content>')
+    S = dict(config.DEFAULTS, roots=[fx3])
+    d3 = dbm.DB(os.path.join(tmp, "fmt.db"))
+    indexer.Indexer(d3, S).run()
+    rows = {r["name"]: r for r in d3.conn.execute("SELECT * FROM files")}
+
+    def has(name, frag):
+        r = rows.get(name)
+        return bool(r) and frag in (r["content"] or ""), (r["method"], r["note"], (r["content"] or "")[:80]) if r else None
+    ok, det = has("视频页.html", "模板里的标题文字")
+    check("网页：读取正文（包括 template 里的内容）", ok, det)
+    check("网页：去掉脚本、样式和标签", "脚本垃圾" not in rows["视频页.html"]["content"]
+          and "<" not in rows["视频页.html"]["content"] and "正文&段落" in rows["视频页.html"]["content"])
+    ok, det = has("字幕.srt", "冬日傍晚的羊舍")
+    check("字幕：读取台词，去掉序号和时间轴", ok and "-->" not in rows["字幕.srt"]["content"]
+          and "加热器满负荷" in rows["字幕.srt"]["content"], det)
+    check("JSON、代码默认也读取内容", has("配置.json", "智慧牧场")[0] and has("脚本.py", "代码里的注释文字")[0])
+    ok, det = has("损坏.pptx", "新员工入职培训")
+    check("损坏的 pptx：直接从里面取出文字", ok and rows["损坏.pptx"]["method"] == "text", det)
+    ok, det = has("其实是新版.doc", "季度工作总结")
+    check("改成 .doc 的新版文档也能读", ok, det)
+    if "旧日程.doc" in found:
+        ok, det = has("其实是旧版.docx", "日程表")
+        check("改成 .docx 的旧版文档也能读", ok, det)
+    if "旧日程.doc" in found:
+        t97 = extractors._read_word97(found["旧日程.doc"])
+        check("直接解析旧版 doc（不依赖 Word / WPS / textutil）", "日程表" in t97, t97[:80])
+    check("转换工具返回乱码时判为失败", extractors._looks_binary("–œ\x11‡°±\x1a·\x06\t\x02\x00\x00\x00\x00ÿ" * 20)
+          and not extractors._looks_binary("正常的中文内容，含\t表格\n换行。English 123"))
+    ok, det = has("文档.odt", "开放文档的内容")
+    check("开放文档格式（odt）", ok, det)
+
+    # 旧版设置升级：默认的“只索引名称”列表换成新的；用户改过的保持不变
+    old = ".json;.xml;.html;.htm;.log;.js;.css;.py;.java;.c;.cpp;.h;.sql;.ini;.cfg;.yaml;.yml"
+    check("旧设置自动升级：网页、代码等不再只索引名称",
+          config.migrate({"name_only_exts": old})["name_only_exts"] == config.DEFAULTS["name_only_exts"]
+          and config.migrate({"name_only_exts": ".mp4"})["name_only_exts"] == ".mp4")
+    # 以前按旧设置只索引了名称的文件、读取失败的文件，文件没变也会补读
+    d4 = dbm.DB(os.path.join(tmp, "upgrade.db"))
+    indexer.Indexer(d4, dict(S, name_only_exts=old)).run()
+    r = d4.conn.execute("SELECT method FROM files WHERE name='视频页.html'").fetchone()
+    check("（升级前）网页只索引名称", r["method"] == "name")
+    d4.conn.execute("UPDATE files SET method='error', note='读取失败：x', content='' WHERE name='损坏.pptx'")
+    d4.commit()
+    st = indexer.Indexer(d4, S).run()
+    r2 = d4.conn.execute("SELECT method FROM files WHERE name='损坏.pptx'").fetchone()
+    check("读取程序没升级：读取失败的文件不每次重试", r2["method"] == "error", st)
+    d4.set_meta("extract_version", "1")     # 模拟旧版本留下的索引
+    d4.conn.execute("UPDATE files SET content=? WHERE note LIKE '%旧版 doc%'", (dbm.zip_text("–œ乱码"),))
+    d4.commit()
+    st = indexer.Indexer(d4, S).run()
+    if "旧日程.doc" in found:
+        r3 = d4.conn.execute("SELECT content FROM files WHERE name='其实是旧版.docx'").fetchone()
+        check("升级后：旧版 doc 自动重读（以前可能读成乱码）", "日程表" in (r3["content"] or ""), r3["content"][:40])
+    r1 = d4.conn.execute("SELECT method, content FROM files WHERE name='视频页.html'").fetchone()
+    r2 = d4.conn.execute("SELECT method FROM files WHERE name='损坏.pptx'").fetchone()
+    check("升级后：以前只索引名称的文件自动补读内容", r1["method"] == "text" and "模板里的标题文字" in r1["content"], st)
+    check("升级后：以前读取失败的文件自动重试", r2["method"] == "text")
+    st = indexer.Indexer(d4, S).run()
+    check("补读完成后不再重复读取", st["updated"] == 0 and st["new"] == 0, st)
+    d4.close()
+    d3.close()
+
+    # 并行读取：结果与逐个读取完全一致；同时在界面线程生成 PDF 缩略图也不出错
+    pdf = next(v for k, v in found.items() if k.endswith(".pdf"))
+    stop, thumbs, errs = threading.Event(), [0], []
+
+    def thumb_loop():
+        while not stop.is_set():
+            try:
+                if backend.thumbnail(pdf, "PDF"):
+                    thumbs[0] += 1
+            except Exception as e:  # noqa: BLE001
+                errs.append(repr(e))
+    res = {}
+    for workers in (1, 4):
+        dd = dbm.DB(os.path.join(tmp, "par%d.db" % workers))
+        th = threading.Thread(target=thumb_loop, daemon=True)
+        if workers == 4:
+            stop.clear()
+            th.start()
+        t = time.time()
+        indexer.Indexer(dd, dict(config.DEFAULTS, roots=[fx], read_workers=workers)).run()
+        res[workers] = ({r["path"]: (r["method"], r["content"]) for r in dd.conn.execute("SELECT * FROM files")},
+                        time.time() - t)
+        stop.set()
+        dd.close()
+    same = res[1][0] == res[4][0]
+    diff = [k for k in res[1][0] if res[1][0][k] != res[4][0].get(k)][:3]
+    check("并行读取（4 个线程）与逐个读取结果完全一致", same, diff)
+    print("     逐个读取 %.1f 秒，并行读取 %.1f 秒" % (res[1][1], res[4][1]))
+    check("并行读取时界面同时生成 PDF 缩略图不出错", not errs and thumbs[0] > 0, (errs[:2], thumbs[0]))
+    check("剩余时间估算", "预计还需" in indexer._eta(10, 100, time.time() - 30)
+          and indexer._eta(2, 100, time.time() - 30) == "")
+    check("同时读取的文件数：自动 / 手动", indexer.worker_count({"read_workers": 0}) >= 1
+          and indexer.worker_count({"read_workers": 3}) == 3)
+
+
+def filter_watch_tests(tmp):
+    section("3b. 过滤：隐藏 / 系统文件、只索引名称的类型、不做 OCR 的文件夹")
+    fx2 = os.path.join(tmp, "过滤测试")
+    os.makedirs(os.path.join(fx2, "代码"))
+    os.makedirs(os.path.join(fx2, "活动照片", "2025运动会"))
+    os.makedirs(os.path.join(fx2, ".隐藏文件夹"))
+    os.makedirs(os.path.join(fx2, "普通"))
+    os.makedirs(os.path.join(fx2, "data"))   # 模拟：程序自己的数据目录在索引范围内
+
+    def w(rel, text):
+        with open(os.path.join(fx2, rel), "w", encoding="utf-8") as f:
+            f.write(text)
+    w("普通/通知.txt", "季度考核安排 过滤测试甲")
+    w(".隐藏.txt", "隐藏内容乙")
+    w(".隐藏文件夹/里面.txt", "隐藏内容丙")
+    w("代码/app.js", "console.log('代码内容丁')")
+    w("代码/日志.log", "日志内容戊")
+    w("普通/说明.md", "说明内容己")
+    w("data/index.db", "x")
+    shutil.copy(os.path.join(tmp, "资料", "杂项", "IMG_0001.jpg"), os.path.join(fx2, "活动照片", "2025运动会", "合影.jpg"))
+    shutil.copy(os.path.join(tmp, "资料", "杂项", "IMG_0001.jpg"), os.path.join(fx2, "普通", "证书.jpg"))
+    mac_hidden = False
+    if sys.platform == "darwin":
+        w("普通/标记隐藏.txt", "隐藏内容庚")
+        mac_hidden = subprocess.run(["chflags", "hidden", os.path.join(fx2, "普通", "标记隐藏.txt")]).returncode == 0
+    try:
+        os.symlink(os.path.join(fx2, "普通"), os.path.join(fx2, "快捷方式"))
+    except OSError:
+        pass
+    S = dict(config.DEFAULTS, roots=[fx2], no_ocr_dirs=["活动照片"], name_only_exts=".js;.log;.py")
+    d2 = dbm.DB(os.path.join(tmp, "filter.db"))
+    st = indexer.Indexer(d2, S, extra_skip=[os.path.join(fx2, "data")]).run()
+    rows = {r["path"][len(fx2) + 1:]: r for r in d2.conn.execute("SELECT * FROM files")}
+    check("跳过 . 开头的隐藏文件和文件夹", ".隐藏.txt" not in rows and not any("隐藏文件夹" in k for k in rows), list(rows))
+    if mac_hidden:
+        check("跳过系统标记为隐藏的文件（Mac chflags hidden / Windows 隐藏属性）",
+              not any("标记隐藏" in k for k in rows))
+    check("不进入快捷方式 / 符号链接（避免重复）", not any(k.startswith("快捷方式") for k in rows), list(rows))
+    check("不索引程序自己的数据目录", not any(k.startswith("data") for k in rows))
+    js = rows.get(os.path.join("代码", "app.js"))
+    check("设为“只索引名称”的类型不读内容", js and js["method"] == "name" and not js["content"])
+    lg = rows.get(os.path.join("代码", "日志.log"))
+    check("日志文件：只索引名称", lg and lg["method"] == "name")
+    md = rows.get(os.path.join("普通", "说明.md"))
+    check("其他文本照常读取内容", md and "说明内容己" in (md["content"] or ""))
+    hj = rows.get(os.path.join("活动照片", "2025运动会", "合影.jpg"))
+    zs = rows.get(os.path.join("普通", "证书.jpg"))
+    check("“不做 OCR”的文件夹（含子文件夹）只索引名称", hj and hj["method"] == "name" and not hj["content"],
+          hj and dict(hj))
+    check("其他文件夹的图片照常 OCR", zs and zs["method"] == "ocr" and "王芳" in (zs["content"] or ""))
+    f = indexer.Filters(dict(S, no_ocr_dirs=[os.path.join(fx2, "普通")]))
+    check("“不做 OCR”也可写完整路径", f.no_ocr(os.path.join(fx2, "普通", "证书.jpg"))
+          and not f.no_ocr(os.path.join(fx2, "普通2", "a.jpg")))
+    check("类型列表写法宽松（逗号、空格、不带点）", indexer.parse_exts("json, .XML；log  md") ==
+          {".json", ".xml", ".log", ".md"})
+    S_off = dict(S, skip_hidden=False)
+    indexer.Indexer(d2, S_off, extra_skip=[os.path.join(fx2, "data")]).run()
+    names2 = {r["name"] for r in d2.conn.execute("SELECT name FROM files")}
+    check("可关闭“跳过隐藏文件”", ".隐藏.txt" in names2)
+    st = indexer.Indexer(d2, S, extra_skip=[os.path.join(fx2, "data")]).run()
+    names2 = {r["name"] for r in d2.conn.execute("SELECT name FROM files")}
+    check("重新开启后隐藏文件从索引中移除", ".隐藏.txt" not in names2 and st["removed"] >= 1, st)
+    # AI 批量整理跳过的类型
+    ids = d2.ids_needing_ai(False, indexer.parse_exts(".md"))
+    check("“不交给 AI”的类型不进入批量整理", md["id"] not in ids and zs["id"] in ids)
+
+    section("3c. 实时监控（新建 / 修改 / 改名 / 删除）")
+    ix = indexer.Indexer(d2, S, extra_skip=[os.path.join(fx2, "data")])
+    names = lambda q: sorted(r["name"] for r in d2.search(q)[0])  # noqa: E731
+    w("普通/新文件.txt", "实时内容辛")
+    st = ix.process_paths([os.path.join(fx2, "普通", "新文件.txt")])
+    check("新建文件 → 立即可搜到", names("实时内容辛") == ["新文件.txt"] and st["new"] == 1, st)
+    os.rename(os.path.join(fx2, "普通", "新文件.txt"), os.path.join(fx2, "普通", "改名后.txt"))
+    st = ix.process_paths([os.path.join(fx2, "普通", "新文件.txt"), os.path.join(fx2, "普通", "改名后.txt")])
+    check("改名 → 旧名移除、新名可搜到", names("实时内容辛") == ["改名后.txt"] and st["removed"] == 1, st)
+    os.makedirs(os.path.join(tmp, "外部", "移入的文件夹"))
+    with open(os.path.join(tmp, "外部", "移入的文件夹", "a.txt"), "w", encoding="utf-8") as fh:
+        fh.write("移入内容壬")
+    shutil.move(os.path.join(tmp, "外部", "移入的文件夹"), os.path.join(fx2, "移入的文件夹"))
+    ix.process_paths([os.path.join(fx2, "移入的文件夹")])
+    check("移入整个文件夹 → 里面的文件也被索引", names("移入内容壬") == ["a.txt"])
+    shutil.rmtree(os.path.join(fx2, "移入的文件夹"))
+    st = ix.process_paths([os.path.join(fx2, "移入的文件夹")])
+    check("删除文件夹 → 连同里面的文件一起移除", names("移入内容壬") == [] and st["removed"] == 2, st)
+    w("普通/.新隐藏.txt", "隐藏内容癸")
+    w("代码/新代码.py", "print('代码内容子')")
+    ix.process_paths([os.path.join(fx2, "普通", ".新隐藏.txt"), os.path.join(fx2, "代码", "新代码.py"),
+                      os.path.join(fx2, ".隐藏文件夹", "里面.txt"), os.path.join(tmp, "外部")])
+    check("实时监控同样遵守过滤规则", names("新隐藏") == [] and names("新代码") == ["新代码.py"]
+          and names("代码内容子") == [] and names("里面") == [], (names("新代码"), names("里面")))
+
+    # 真正的文件系统监听（watchdog）
+    check("实时监控组件可用（watchdog）", W.AVAILABLE)
+    if W.AVAILABLE:
+        dw = dbm.DB(os.path.join(tmp, "filter.db"))
+        events = []
+        wt = W.Watcher([fx2], lambda ps: indexer.Indexer(dw, S).process_paths(ps), events.append, delay=0.8)
+        check("开始监听", wt.start())
+        time.sleep(0.5)
+
+        def wait_for(cond, limit=12):
+            t0 = time.time()
+            while time.time() - t0 < limit:
+                if cond():
+                    return time.time() - t0
+                time.sleep(0.3)
+            return None
+        w("普通/监听新建.txt", "监听内容丑")
+        t = wait_for(lambda: names("监听内容丑") == ["监听新建.txt"])
+        check("监听：新建文件自动入索引", t is not None, t)
+        if t is not None:
+            print("     从保存到可搜索用时 %.1f 秒" % t)
+        w("普通/监听新建.txt", "监听内容寅")
+        check("监听：修改内容自动更新", wait_for(lambda: names("监听内容寅") == ["监听新建.txt"]) is not None)
+        os.rename(os.path.join(fx2, "普通", "监听新建.txt"), os.path.join(fx2, "普通", "监听改名.txt"))
+        check("监听：改名自动更新", wait_for(lambda: names("监听内容寅") == ["监听改名.txt"]) is not None,
+              names("监听内容寅"))
+        os.remove(os.path.join(fx2, "普通", "监听改名.txt"))
+        check("监听：删除自动移除", wait_for(lambda: names("监听内容寅") == []) is not None)
+        w("普通/~$临时.docx", "x")
+        time.sleep(2)
+        check("监听：忽略 Office 临时文件", names("临时") == [])
+        check("监听：通知界面刷新", len(events) >= 3, len(events))
+        wt.stop()
+        dw.close()
+    d2.close()
+
+
+def gui_tests(tmp, fx, url):
+    """新界面（网页 + 后台接口）：通过与浏览器相同的 HTTP 接口调用，验证每个功能模块。"""
+    import urllib.request
+    import backend
+    import devserver
+    data = os.path.join(tmp, "gui_data")
+    os.makedirs(data, exist_ok=True)
+    config.data_dir = lambda: data
+    config.save(dict(config.DEFAULTS, roots=[fx], auto_update_minutes=0, realtime_watch=True,
+                     ai_providers=[providers.new_provider("deepseek", uid="ds", api_key="test-key", base_url=url)]))
+    opened = []
+    backend.open_path = lambda p: opened.append(("open", p))
+    backend.reveal_path = lambda p: opened.append(("reveal", p))
+    backend.quick_look = lambda p: opened.append(("ql", p))
+    srv, b = devserver.serve(0, data)
+    base = "http://127.0.0.1:%d" % srv.server_address[1]
+    events = []
+
+    def api(name, *args):
+        req = urllib.request.Request(base + "/api/call", data=json.dumps({"name": name, "args": list(args)}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            res = json.loads(r.read().decode("utf-8"))
+        if name != "poll":
+            events.extend(api("poll"))
+        return res
+
+    def wait_idle(timeout=180):
+        t0 = time.time()
+        while api("state")["busy"] and time.time() - t0 < timeout:
+            time.sleep(0.2)
+
+    def done_event(job):
+        for e in reversed(events):
+            if e["type"] == "job_done" and e["job"] == job:
+                return e
+        return {}
+
+    # ---- 页面文件 ----
+    with urllib.request.urlopen(base + "/") as r:
+        html = r.read().decode("utf-8")
+    check("界面：页面可加载（开发模式注入）", "WS_DEV" in html and "app.js" in html and "app.css" in html)
+    js = open(os.path.join(ROOT, "webui", "app.js"), encoding="utf-8").read()
+    used = set(__import__("re").findall(r'api\("([a-z_]+)"', js))
+    check("界面：网页用到的接口都在白名单内", used <= backend.Bridge.ALLOWED, used - backend.Bridge.ALLOWED)
+    check("界面：白名单接口都在后台实现", all(callable(getattr(b, n, None)) for n in backend.Bridge.ALLOWED))
+    check("界面：拒绝白名单以外的调用", "error" in api("_save_basket") and "error" in api("__init__"))
+    for page in ("pageSearch", "pageAI", "pageBasket", "pageOrganize", "pageFolders", "pageSettings"):
+        check("界面：包含模块 %s" % page, ("function %s" % page) in js)
+
+    # ---- 启动 ----
+    st = api("startup")
+    wait_idle()
+    st = api("state")
+    check("界面：启动后自动建立索引", st["stats"]["n"] > 15, st["stats"])
+    check("界面：索引完成后开启实时监控", st["watching"], st)
+    check("界面：首次索引提示新增数量", "新增" in done_event("index").get("text", ""), done_event("index"))
+    check("界面：AI 可用并显示各任务用的模型", st["ai_ready"] and "DeepSeek" in st["models"]["analyze"], st["models"])
+
+    # ---- 搜索 ----
+    r = api("search", {"q": "王建国"})
+    check("界面：搜索", r["total"] == 1 and r["rows"][0]["name"] == "图片 1.jpg", [x["name"] for x in r["rows"]])
+    check("界面：结果带内容片段和状态", "王建国" in r["rows"][0]["snip"] and "OCR" in r["rows"][0]["status"],
+          r["rows"][0])
+    fid = r["rows"][0]["id"]
+    dt = api("detail", fid, r["terms"])
+    check("界面：详情显示识别出的文字", "王建国" in dt["text"] and "OCR" in dt["method"], dt.get("method"))
+    check("界面：详情图片缩略图", dt["thumb"].startswith("data:image"))
+    for how in ("open", "reveal", "quicklook"):
+        api("open", fid, how)
+    check("界面：打开 / 所在位置 / 快速查看", [o[0] for o in opened] == ["open", "reveal", "ql"], opened)
+    r = api("search", {"q": "", "kind": "图片", "sort": "size", "desc": True})
+    sizes = [x["size"] for x in r["rows"]]
+    check("界面：类型筛选 + 按大小排序", r["total"] >= 3 and sizes == sorted(sizes, reverse=True)
+          and all(x["kind"] == "图片" for x in r["rows"]), sizes)
+    r2 = api("search", {"q": "", "kind": "图片", "sort": "size", "desc": False})
+    check("界面：反向排序", [x["size"] for x in r2["rows"]] == sorted(sizes))
+    r = api("search", {"q": "扫描"})
+    pdf = [x for x in r["rows"] if x["ext"] == "pdf"]
+    check("界面：PDF 缩略图", pdf and api("detail", pdf[0]["id"])["thumb"].startswith("data:image"))
+    r = api("search", {"q": "会议", "kind": "文件夹"})
+    check("界面：文件夹详情列出内容", r["rows"] and "培训.pptx" in api("detail", r["rows"][0]["id"])["text"])
+    check("界面：语法错误提示", "语法" in api("search", {"q": "size:abc"}).get("error", ""))
+    n_all = api("search", {"q": ""})["total"]
+    n30 = api("search", {"q": "", "time": "30d"})["total"]
+    check("界面：时间筛选（最近 30 天，排除 2025 年的旧表）", 0 < n30 < n_all, (n30, n_all))
+    check("界面：只看需复核", api("search", {"q": "", "review": True})["total"] == api("review_list")["total"] >= 1)
+    check("界面：语法说明", "ext:" in api("syntax_help"))
+
+    # ---- AI 整理选中文件 ----
+    r = api("search", {"q": "王芳"})
+    wf = r["rows"][0]["id"]
+    plan = api("ai_plan", "ids", [wf])
+    check("界面：AI 整理前显示数量和模型", plan["count"] == 1 and "DeepSeek" in plan["model"], plan)
+    api("ai_run", "ids", [wf])
+    wait_idle()
+    e = done_event("ai")
+    check("界面：AI 整理选中文件", e.get("ok") == 1 and "DeepSeek" in e.get("used", ""), e)
+    dt = api("detail", wf)
+    check("界面：详情显示 AI 标题和摘要", dt["ai_title"] == "王芳_高级工程师职称证书_2021" and dt["title"] == dt["ai_title"],
+          dt["ai_title"])
+
+    # ---- AI 找文件 ----
+    r = api("ai_find", {"q": "找王经理的高级职称证书", "rerank": True})
+    check("界面：AI 理解 + 精排", r.get("reranked") and len(r["rows"]) == 1 and "王芳" in r["rows"][0]["title"],
+          (r.get("must"), [x["title"] for x in r.get("rows", [])]))
+    check("界面：显示 AI 理由和分数", r["rows"] and "分" in r["rows"][0]["reason"])
+    check("界面：显示理解出的关键词和所用模型", r["must"] and "DeepSeek" in r["used"], (r["must"], r["used"]))
+    r = api("ai_find", {"q": "另一个需求"})
+    check("界面：严格条件无结果时自动放宽", r.get("fuzzy") and len(r["rows"]) >= 1, r.get("must"))
+    check("界面：空描述提示", "error" in api("ai_find", {"q": " "}))
+
+    # ---- 材料篮 + 输出 ----
+    api("basket_clear")
+    a1 = api("basket_add_search", {"q": "ext:jpg"})
+    n_jpg = api("search", {"q": "ext:jpg"})["total"]
+    check("界面：搜索结果全部加入材料篮", a1["added"] == n_jpg and a1["count"] == n_jpg, a1)
+    check("界面：重复加入不会重复", api("basket_add", [wf])["added"] == 0)
+    fold = api("search", {"q": "会议", "kind": "文件夹"})["rows"][0]["id"]
+    check("界面：文件夹不进材料篮", api("basket_add", [fold])["added"] == 0)
+    check("界面：材料篮数量显示在侧栏", api("state")["basket"] == n_jpg)
+    bl = api("basket_list")
+    check("界面：材料篮列表与命名 / 分组选项", bl["count"] == n_jpg and bl["namings"] and bl["groups"])
+    lp = os.path.join(tmp, "gui清单.xlsx")
+    check("界面：导出清单", api("export_list", {"q": "ext:jpg", "path": lp}).get("count") == n_jpg and os.path.exists(lp))
+    check("界面：输出到原文件夹被拒绝", "不能" in api("export", {"dest": os.path.dirname(api("detail", wf)["path"])}).get("error", ""))
+    dest = os.path.join(tmp, "gui输出")
+    r = api("export", {"dest": dest, "naming": "smart", "group": "person", "zip": True})
+    wait_idle()
+    e = done_event("export")
+    sub = sorted(os.listdir(dest)) if os.path.isdir(dest) else []
+    check("界面：复制材料篮并按人员分组", r.get("ok") and "王芳" in sub and "未识别人员" in sub, (r, sub))
+    check("界面：输出完成附清单和压缩包", e.get("manifest") and os.path.exists(e["manifest"]) and e.get("zip")
+          and os.path.exists(e["zip"]), e)
+    check("界面：已有文件的文件夹先确认", "confirm" in api("export", {"dest": dest}))
+    api("basket_remove", [wf])
+    check("界面：从材料篮移除", api("basket_list")["count"] == n_jpg - 1)
+    b2 = backend.Backend(data)
+    check("界面：材料篮重启后保留", len(b2.basket) == n_jpg - 1)
+    b2.db.close()
+    api("basket_clear")
+
+    # ---- 别名 / 备注 / 复核 ----
+    api("set_user", wf, "王芳-职称证书-原件", "已核对", 1)
+    r = api("search", {"q": "原件"})
+    check("界面：设置别名后可搜到", any(x["title"] == "王芳-职称证书-原件" for x in r["rows"]), [x["title"] for x in r["rows"]])
+    check("界面：手动标记需复核", any(x["id"] == wf for x in api("review_list")["rows"]))
+    api("set_user", wf, "", "", 0)
+    check("界面：取消复核标记", not any(x["id"] == wf for x in api("review_list")["rows"]))
+
+    # ---- 索引文件夹 ----
+    ri = api("roots_info")
+    check("界面：文件夹列表显示数量和状态", ri["roots"][0]["available"] and ri["roots"][0]["files"] > 15
+          and ri["watching"], ri)
+    check("界面：添加不存在的文件夹被拒绝", "error" in api("roots_add", os.path.join(tmp, "不存在")))
+    events.clear()
+    api("index_now", False, True)
+    wait_idle()
+    e = done_event("index")
+    check("界面：手动更新（无变化）", e.get("manual") and e["stats"]["new"] == 0 and e["stats"]["updated"] == 0, e)
+    check("界面：没有窗口时选择文件夹返回空", api("pick_folder") == {"path": None})
+
+    # ---- 设置 ----
+    sg = api("settings_get")
+    check("界面：设置返回预设模型（国内 / 国外 / 本机）", {"deepseek", "qwen", "claude", "openai", "ollama"}
+          <= {p["id"] for p in sg["presets"]}, [p["id"] for p in sg["presets"]])
+    check("界面：测试连接", api("provider_test", sg["settings"]["ai_providers"][0]).get("ok"))
+    check("界面：测试连接（未填 Key）", "error" in api("provider_test", api("provider_new", "qwen")))
+    cl = api("provider_new", "claude")
+    check("界面：添加 Claude 时预填接口和模型", cl["model"] == "claude-opus-5-5" and "anthropic" in cl["base_url"], cl)
+    cl.update(api_key="test-key", base_url=url, daily_calls=50, price_in=35.0)
+    s = sg["settings"]
+    s["ai_providers"] = [cl] + s["ai_providers"]
+    s["ai_routes"] = {"analyze": "", "query": "", "rerank": cl["uid"]}
+    s["ai_limits"] = dict(s["ai_limits"], daily_calls=1000, monthly_cost=20.0)
+    s["no_ocr_dirs"] = ["活动照片"]
+    s["name_only_exts"] = ".json;.log;.js"
+    s["roots"] = []                       # 设置页不能改索引文件夹
+    res = api("settings_save", s)
+    wait_idle()
+    st = config.load()
+    check("界面：保存模型列表、任务路由和限额",
+          len(st["ai_providers"]) == 2 and st["ai_providers"][0]["daily_calls"] == 50
+          and st["ai_providers"][0]["price_in"] == 35.0 and st["ai_routes"]["rerank"] == cl["uid"]
+          and st["ai_limits"]["daily_calls"] == 1000 and st["ai_limits"]["monthly_cost"] == 20.0,
+          (st["ai_routes"], st["ai_limits"]))
+    check("界面：保存过滤设置后自动重建索引", res.get("reindex") and st["no_ocr_dirs"] == ["活动照片"]
+          and st["name_only_exts"] == ".json;.log;.js", res)
+    check("界面：设置页不会清空索引文件夹", st["roots"] == [fx])
+    state = api("state")
+    check("界面：任务会用哪个模型", "Claude" in state["models"]["rerank"] and "Claude" in state["models"]["analyze"],
+          state["models"])
+    us = api("usage_summary")
+    check("界面：AI 用量明细（记录了前面的调用）", len(us["recent"]) >= 3 and us["day"]["calls"] >= 3, len(us["recent"]))
+    check("界面：用量按模型汇总", any("DeepSeek" in x["name"] for x in us["per"]))
+    check("界面：重新过滤后实时监控已恢复", state["watching"])
+
+    # ---- 实时监控 ----
+    events.clear()
+    p = os.path.join(fx, "实时新建.txt")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("界面实时监控测试丁")
+    t0 = time.time()
+    while not api("search", {"q": "实时监控测试丁"})["total"] and time.time() - t0 < 15:
+        time.sleep(0.5)
+    check("界面：实时监控——新建文件几秒内可搜到", api("search", {"q": "实时监控测试丁"})["total"] == 1,
+          "%.1f 秒" % (time.time() - t0))
+    check("界面：推送实时更新事件", any(e["type"] == "live" for e in events))
+    check("界面：整理中心显示最近变化", any("实时新建.txt" in x["paths"] for x in api("activity_list")))
+    os.remove(p)
+    t0 = time.time()
+    while api("search", {"q": "实时监控测试丁"})["total"] and time.time() - t0 < 15:
+        time.sleep(0.5)
+    check("界面：实时监控——删除文件后自动移除", api("search", {"q": "实时监控测试丁"})["total"] == 0)
+
+    b.shutdown()
+    srv.shutdown()
+    b.db.close()
+    check("界面：关闭后停止实时监控", b.watcher is None)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

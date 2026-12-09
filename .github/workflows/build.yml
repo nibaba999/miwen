@@ -1,0 +1,115 @@
+# 自动编译：每次推送代码，都在 GitHub 的云端电脑上编译 Windows 版和 Mac 版。
+#   - 编译好的程序在该次运行页面底部的 “Artifacts” 里下载（保留 30 天）。
+#   - 推送 v 开头的标签（例如 v1.2.0）时，还会自动发布到 “Releases” 页面，长期保存。
+#   - 也可以在 Actions 页面手动点 “Run workflow” 重新编译。
+name: 编译 Win 和 Mac 版
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write          # 发布 Release 需要
+
+env:
+  PYTHONUTF8: "1"          # Windows 控制台也按 UTF-8 输出中文
+  PYTHONIOENCODING: utf-8
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false     # 一个平台失败不影响另一个
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows
+            asset: 文索-Windows版
+          - os: macos-latest
+            label: Mac（Apple 芯片）
+            asset: 文索-Mac版-Apple芯片
+          - os: macos-15-intel
+            label: Mac（Intel 芯片）
+            asset: 文索-Mac版-Intel芯片
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: 安装依赖
+        timeout-minutes: 15
+        run: |
+          python -m pip install --only-binary=pymupdf,onnxruntime -r requirements.txt pyinstaller
+
+      # 全功能自动化测试（用本地假 AI 服务器，不连接任何真实 AI 服务）。
+      # Mac 上测试不通过就不编译；Windows 上暂时只记录结果，不阻止编译。
+      - name: 自动化测试
+        continue-on-error: ${{ runner.os == 'Windows' }}
+        timeout-minutes: 20
+        run: python tests/run_tests.py
+
+      - name: 编译（Windows）
+        if: runner.os == 'Windows'
+        run: >
+          pyinstaller --noconfirm --clean --windowed --name WenSuo
+          --collect-all rapidocr_onnxruntime
+          --hidden-import win32com.client --hidden-import pythoncom
+          --hidden-import anthropic --hidden-import olefile --collect-submodules watchdog
+          --collect-all webview --collect-all clr_loader --hidden-import clr
+          --add-data "webui;webui" app.py
+
+      - name: 编译（Mac）
+        if: runner.os == 'macOS'
+        run: >
+          pyinstaller --noconfirm --clean --windowed --name 文索
+          --osx-bundle-identifier com.wensuo.indexer
+          --collect-all rapidocr_onnxruntime
+          --hidden-import anthropic --hidden-import olefile --collect-submodules watchdog
+          --collect-all webview
+          --add-data "webui:webui" app.py
+
+      - name: 打包（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Copy-Item 使用说明.md dist/WenSuo/
+          Compress-Archive -Path dist/WenSuo -DestinationPath "${{ matrix.asset }}.zip"
+
+      - name: 打包（Mac）
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "pkg/${{ matrix.asset }}"
+          ditto dist/文索.app "pkg/${{ matrix.asset }}/文索.app"
+          cp 使用说明.md "pkg/${{ matrix.asset }}/"
+          ditto -c -k --sequesterRsrc --keepParent "pkg/${{ matrix.asset }}" "${{ matrix.asset }}.zip"
+
+      - name: 上传编译结果
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}.zip
+          retention-days: 30
+
+  release:
+    name: 发布到 Releases
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
+          generate_release_notes: true

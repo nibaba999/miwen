@@ -1,0 +1,837 @@
+"""文索的“后台”：把索引、搜索、AI、材料篮、输出、设置等功能整理成一组简单的接口，
+供网页界面（webui/）调用。所有接口的参数和返回值都是普通的字典 / 列表（可转成 JSON）。
+
+原则：只读。从不移动、重命名、修改或删除任何原始文件。
+"""
+import base64
+import collections
+import copy
+import datetime as dt
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+import ai
+import config
+import extractors
+import output
+import providers
+import query as Q
+import quota
+import watcher as W
+from db import DB, snippet
+from indexer import Indexer, parse_exts
+
+IS_MAC = sys.platform == "darwin"
+IS_WIN = sys.platform == "win32"
+KINDS = ["文档", "表格", "PDF", "图片", "演示", "文本", "文件夹", "其他"]
+
+
+# ---------------- 系统操作（测试时可替换） ----------------
+def open_path(path):
+    if IS_WIN:
+        os.startfile(path)  # noqa
+    elif IS_MAC:
+        subprocess.Popen(["open", path])
+    else:
+        subprocess.Popen(["xdg-open", path])
+
+
+def reveal_path(path):
+    if IS_WIN:
+        subprocess.Popen('explorer /select,"%s"' % os.path.normpath(path))
+    elif IS_MAC:
+        subprocess.Popen(["open", "-R", path])
+    else:
+        subprocess.Popen(["xdg-open", os.path.dirname(path)])
+
+
+def quick_look(path):
+    if IS_MAC:
+        subprocess.Popen(["qlmanage", "-p", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        open_path(path)
+
+
+# ---------------- 格式化 ----------------
+def fmt_time(t):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else ""
+
+
+def fmt_size(n):
+    if n is None:
+        return ""
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return ("%d %s" % (n, unit)) if unit == "B" else ("%.1f %s" % (n, unit))
+        n /= 1024.0
+
+
+def status_of(r):
+    """(状态文字, 样式)"""
+    m = r["method"]
+    if m == "error":
+        return "读取失败", "error"
+    if r["needs_review"]:
+        return "需复核", "review"
+    if r["ai_title"]:
+        return "已 AI 整理", "ai"
+    if m in ("ocr", "mixed"):
+        return "OCR %d%%" % round((r["ocr_conf"] or 0) * 100), "ocr"
+    if m == "text":
+        return "已读内容", "text"
+    return "", ""
+
+
+TIME_FILTERS = {"week": "dm:本周", "month": "dm:本月", "30d": "dm:最近30天", "90d": "dm:最近3个月", "year": None}
+
+
+def time_clause(key):
+    if key == "year":
+        return "dm:%d" % dt.date.today().year
+    return TIME_FILTERS.get(key) or ""
+
+
+def thumbnail(path, kind, box=(640, 420)):
+    """图片 / PDF 第一页 → data:image/jpeg;base64,…（失败返回空字符串）"""
+    if kind not in ("图片", "PDF") or not os.path.exists(path):
+        return ""
+    try:
+        from PIL import Image
+        if kind == "PDF":
+            fitz = extractors._fitz()
+            with extractors.FITZ_LOCK:          # 建索引的线程也在用 PDF 库，排队使用
+                doc = fitz.open(path)
+                try:
+                    if doc.page_count == 0:
+                        return ""
+                    pix = doc[0].get_pixmap(dpi=72)
+                    mode = "RGB" if pix.n == 3 else "RGBA"
+                    im = Image.frombytes(mode, (pix.width, pix.height), pix.samples).convert("RGB")
+                finally:
+                    doc.close()
+        else:
+            im = Image.open(path)
+            im.draft("RGB", (box[0] * 2, box[1] * 2))
+            im = im.convert("RGB")
+        im.thumbnail(box)
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=82)
+        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return ""
+
+
+class Backend:
+    def __init__(self, data_dir=None):
+        self.data_dir = data_dir or config.data_dir()
+        self.settings = config.load()
+        # 索引可以放在别的磁盘（设置 → 常规 → 索引存储）；那块盘没连上时暂用默认位置
+        self.index_dir, self.index_warning = self.data_dir, ""
+        want = self.settings.get("index_dir") or ""
+        if want and os.path.isdir(want):
+            self.index_dir = want
+        elif want:
+            self.index_warning = "索引所在的位置现在打不开（%s），暂时使用默认位置。连接那块磁盘后重新打开文索即可。" % want
+        self.db_path = os.path.join(self.index_dir, "index.db")
+        self.db = DB(self.db_path)
+        ai.set_usage_path(os.path.join(self.data_dir, "usage.db"))
+        self.lock = threading.RLock()            # 界面调用可能来自多个线程：共用连接时加锁
+        self.events = collections.deque(maxlen=500)
+        self.activity = collections.deque(maxlen=60)   # 最近变化（实时监控）
+        self.job = None
+        self.job_kind = ""
+        self.job_stop = None
+        self.progress = {"text": "", "done": 0, "total": 0}
+        self.last_index = None
+        self.watcher = None
+        self.wdb = None
+        self.window = None                       # 桌面窗口（用于选择文件夹等对话框）
+        self._basket_path = os.path.join(self.data_dir, "basket.json")
+        self.basket = self._load_basket()
+        self._auto_timer = None
+        self.start_page = ""                     # 启动后打开的页面（WENSUO_OPEN，演示 / 检查用）
+
+    # ================= 基础 =================
+    def emit(self, kind, **data):
+        data["type"] = kind
+        data["ts"] = time.time()
+        self.events.append(data)
+
+    def poll(self):
+        out = []
+        while self.events:
+            out.append(self.events.popleft())
+        return out
+
+    def startup(self):
+        """界面加载完成后调用：有索引文件夹就先增量更新一次，然后开始实时监控和定时检查。"""
+        if self.settings.get("roots"):
+            self.index_now()
+        self._schedule_auto()
+        return self.state()
+
+    def shutdown(self):
+        if self.job_stop:
+            self.job_stop()
+        self.stop_watcher()
+        if self._auto_timer:
+            self._auto_timer.cancel()
+
+    def busy(self):
+        return bool(self.job and self.job.is_alive())
+
+    def state(self):
+        with self.lock:
+            st = self.db.stats()
+        provs = [p for p in self.settings.get("ai_providers", []) if providers.is_ready(p)]
+        u = ai.usage().totals(None, "day") if ai.usage() else {"calls": 0, "tokens": 0, "cost": 0.0}
+        return {
+            "stats": st, "roots": self.settings.get("roots", []), "first_run": not self.settings.get("roots"),
+            "busy": self.busy(), "job": self.job_kind if self.busy() else "", "progress": self.progress,
+            "watching": self.watcher is not None, "watch_failed": len(self.watcher.failed) if self.watcher else 0,
+            "realtime": bool(self.settings.get("realtime_watch", True)), "watch_available": W.AVAILABLE,
+            "ai_ready": bool(provs), "models": {t: self.route_name(t) for t in ("analyze", "query", "rerank")},
+            "basket": len(self.basket), "last_index": self.last_index, "usage_today": u,
+            "platform": "mac" if IS_MAC else ("win" if IS_WIN else "other"),
+            "has_window": self.window is not None, "sep": os.sep,
+            "desktop": os.path.join(os.path.expanduser("~"), "Desktop"), "start": self.start_page,
+        }
+
+    def route_name(self, task):
+        provs = [p for p in self.settings.get("ai_providers", []) if providers.is_ready(p)]
+        uid = (self.settings.get("ai_routes") or {}).get(task)
+        for p in provs:
+            if p["uid"] == uid:
+                return providers.label(p)
+        return providers.label(provs[0]) if provs else ""
+
+    # ================= 搜索 =================
+    def _row(self, r, terms=(), reason=None):
+        title = r["alias"] or r["ai_title"] or r["name"]
+        st, cls = status_of(r)
+        keys = r.keys()
+        snip = ""
+        if "snip" in keys and r["snip"]:
+            snip = snippet(r, terms)
+        elif terms and "content" in keys and r["content"]:
+            snip = _context(r["content"], terms)
+        return {
+            "id": r["id"], "title": title, "name": r["name"], "renamed": title != r["name"],
+            "path": r["path"], "folder": os.path.dirname(r["path"]), "kind": r["kind"],
+            "ext": (r["ext"] or "").lstrip("."), "type": r["ai_type"] or "", "people": r["ai_people"] or "",
+            "date": r["ai_date"] or "", "snip": snip, "size": r["size"], "size_h": fmt_size(r["size"]),
+            "mtime": r["mtime"], "mtime_h": fmt_time(r["mtime"]), "status": st, "status_cls": cls,
+            "reason": reason or "", "in_basket": r["id"] in self.basket,
+        }
+
+    def _query_text(self, p):
+        q = (p.get("q") or "").strip()
+        tc = time_clause(p.get("time") or "")
+        return (q + " " + tc).strip() if tc else q
+
+    def search(self, p):
+        """p: q, kind, time, review, scope, sort, desc, limit"""
+        q = self._query_text(p)
+        kind = p.get("kind") or None
+        limit = int(p.get("limit") or self.settings.get("display_limit", 2000))
+        try:
+            with self.lock:
+                rows, terms, total, ms = self.db.search(
+                    q, scope=p.get("scope") or "all", kind=kind, review_only=bool(p.get("review")),
+                    sort=p.get("sort") or "auto", desc=p.get("desc"), limit=limit)
+                out = [self._row(r, terms) for r in rows]
+        except Q.QueryError as e:
+            return {"error": "搜索语法有误：%s" % e, "rows": [], "total": 0, "terms": [], "ms": 0}
+        return {"rows": out, "total": total, "terms": terms, "ms": round(ms, 1), "query": q}
+
+    def ai_find(self, p):
+        """用一句话找文件：AI 拆关键词 → 本地检索 → （可选）AI 精排。"""
+        q = (p.get("q") or "").strip()
+        if not q:
+            return {"error": "请先描述要找的文件"}
+        if not ai.any_ready(self.settings):
+            return {"error": "还没有可用的 AI 模型，请先到“设置 → AI 模型”添加并填写 API Key。", "need_setup": True}
+        try:
+            must, anys = ai.expand_query(self.settings, q)
+        except ai.AIError as e:
+            return {"error": "AI 理解失败：%s" % e}
+        used = ai.last_used()
+        kind = p.get("kind") or None
+        extra = time_clause(p.get("time") or "")
+        with self.lock:
+            rows, terms, total, ms = self.db.search(extra, kind=kind, must=must, any_terms=anys, limit=200)
+            fuzzy = False
+            if not rows and must:
+                rows, terms, total, ms = self.db.search(extra, kind=kind, any_terms=must + anys, limit=200)
+                fuzzy = True
+            out = [self._row(r, terms) for r in rows]
+        res = {"must": must, "any": anys, "fuzzy": fuzzy, "used": used, "rows": out, "total": total,
+               "terms": terms, "reranked": False}
+        if p.get("rerank") and out:
+            cands = rows[:40]
+            payload = [dict(name=r["name"], folder=os.path.basename(os.path.dirname(r["path"])),
+                            title=r["ai_title"] or r["alias"], type=r["ai_type"], people=r["ai_people"],
+                            date=r["ai_date"], snip=r["snip"] or "") for r in cands]
+            try:
+                ranked = ai.rerank(self.settings, q, payload)
+            except ai.AIError as e:
+                res["rerank_error"] = str(e)
+                return res
+            with self.lock:
+                by = {r["id"]: r for r in self.db.get_many([cands[i]["id"] for i, _, _ in ranked])}
+                res["rows"] = [self._row(by[cands[i]["id"]], terms, reason="%d 分 · %s" % (sc, why))
+                               for i, sc, why in ranked if cands[i]["id"] in by]
+            res["reranked"] = True
+            res["candidates"] = len(cands)
+            res["rerank_used"] = ai.last_used()
+        return res
+
+    def detail(self, fid, terms=None):
+        with self.lock:
+            r = self.db.get(int(fid))
+        if r is None:
+            return {"error": "该文件已不在索引中"}
+        d = self._row(r, terms or [])
+        method = {"text": "直接读取文字", "ocr": "本地 OCR 识别", "mixed": "文字 + 本地 OCR",
+                  "name": "只索引文件名", "error": "读取失败"}.get(r["method"], r["method"] or "")
+        if r["ocr_conf"] is not None:
+            method += "（置信度 %d%%）" % round(r["ocr_conf"] * 100)
+        d.update({
+            "method": method, "note": r["note"] or "", "alias": r["alias"] or "", "remark": r["remark"] or "",
+            "review": bool(r["needs_review"]), "ai_title": r["ai_title"] or "", "summary": r["ai_summary"] or "",
+            "keywords": r["ai_keywords"] or "", "fixes": r["ai_fixes"] or "", "exists": os.path.exists(r["path"]),
+            "thumb": thumbnail(r["path"], r["kind"]),
+        })
+        if r["kind"] == "文件夹":
+            try:
+                items = sorted(os.listdir(r["path"]))
+                items = [x for x in items if not x.startswith(".")]
+                d["text"] = "文件夹内共 %d 项：\n" % len(items) + "\n".join(items[:300])
+            except OSError as e:
+                d["text"] = "无法读取文件夹：%s" % e
+        else:
+            d["text"] = (r["content"] or "")[:60000]
+            d["empty_reason"] = {"name": "此格式只索引文件名，不读取内容", "error": "读取失败：" + (r["note"] or "")
+                                 }.get(r["method"], "没有识别出文字")
+        return d
+
+    def open(self, fid, how="open"):
+        with self.lock:
+            r = self.db.get(int(fid))
+        if r is None:
+            return {"error": "该文件已不在索引中"}
+        if not os.path.exists(r["path"]):
+            return {"error": "文件不存在（可能已被移动或删除，或所在 U 盘 / 网络盘未连接）"}
+        {"open": open_path, "reveal": reveal_path, "quicklook": quick_look}[how](r["path"])
+        return {"ok": True}
+
+    def set_user(self, fid, alias, remark, review=None):
+        with self.lock:
+            self.db.set_user(int(fid), (alias or "").strip(), (remark or "").strip(), review)
+        return {"ok": True}
+
+    def syntax_help(self):
+        return Q.__doc__.strip()
+
+    # ================= 材料篮 =================
+    def _load_basket(self):
+        try:
+            with open(self._basket_path, encoding="utf-8") as f:
+                return [int(x) for x in json.load(f)]
+        except (OSError, ValueError, TypeError):
+            return []
+
+    def _save_basket(self):
+        tmp = self._basket_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.basket, f)
+        os.replace(tmp, self._basket_path)
+
+    def basket_add(self, ids):
+        n = 0
+        with self.lock:
+            rows = self.db.get_many([int(i) for i in ids])
+        for r in rows:
+            if r["kind"] != "文件夹" and r["id"] not in self.basket:
+                self.basket.append(r["id"])
+                n += 1
+        self._save_basket()
+        return {"added": n, "count": len(self.basket)}
+
+    def basket_add_search(self, p):
+        q = self._query_text(p)
+        with self.lock:
+            ids = self.db.all_ids(q, p.get("scope") or "all", p.get("kind") or None, bool(p.get("review")))
+        return self.basket_add(ids)
+
+    def basket_remove(self, ids):
+        s = {int(i) for i in ids}
+        self.basket = [i for i in self.basket if i not in s]
+        self._save_basket()
+        return {"count": len(self.basket)}
+
+    def basket_clear(self):
+        self.basket = []
+        self._save_basket()
+        return {"count": 0}
+
+    def basket_list(self):
+        with self.lock:
+            rows = self.db.get_many(self.basket)
+        present = {r["id"] for r in rows}
+        if len(present) != len(self.basket):          # 已从索引移除的文件自动去掉
+            self.basket = [i for i in self.basket if i in present]
+            self._save_basket()
+        out = [self._row(r) for r in rows]
+        return {"rows": out, "count": len(out), "size_h": fmt_size(sum(r["size"] or 0 for r in rows)),
+                "namings": output.NAMINGS, "groups": output.GROUPS,
+                "default_dest": os.path.join(os.path.expanduser("~"), "Desktop",
+                                             "文索输出_%s" % time.strftime("%Y%m%d_%H%M"))}
+
+    # ================= 输出 =================
+    def export(self, p):
+        """p: ids（缺省 = 材料篮）、dest、naming、group、zip"""
+        if self.busy():
+            return {"error": "有任务正在进行，请稍后再试"}
+        ids = [int(i) for i in (p.get("ids") or self.basket)]
+        with self.lock:
+            rows = [r for r in self.db.get_many(ids) if r["kind"] != "文件夹"]
+        if not rows:
+            return {"error": "没有可复制的文件"}
+        dest = os.path.normpath((p.get("dest") or "").strip())
+        if not p.get("dest"):
+            return {"error": "请选择输出位置"}
+        src_dirs = {os.path.normcase(os.path.dirname(r["path"])) for r in rows}
+        if os.path.normcase(dest) in src_dirs:
+            return {"error": "输出文件夹不能和原文件所在文件夹相同"}
+        if os.path.isdir(dest) and os.listdir(dest) and not p.get("confirm_nonempty"):
+            return {"confirm": "该文件夹不是空的，继续往里面添加文件吗？（不会覆盖已有文件）"}
+        stop = threading.Event()
+
+        def work():
+            try:
+                done, failed, mpath, zpath = output.export_files(
+                    rows, dest, p.get("naming") or "smart_orig", p.get("group") or "none", bool(p.get("zip")),
+                    progress=lambda m, d, t: self._progress(m, d, t), stop=stop)
+                self._job_done("export", "已复制 %d 个文件%s" % (done, "，失败 %d 个" % len(failed) if failed else ""),
+                               done=done, failed=len(failed), manifest=mpath, zip=zpath or "", dest=dest)
+            except Exception as e:
+                self._job_done("export", "输出失败：%s" % e, error=True)
+        self._start_job("export", work, stop.set)
+        return {"ok": True, "count": len(rows)}
+
+    def export_list(self, p):
+        """只导出 Excel 清单。p: ids 或 search 条件、path"""
+        path = p.get("path")
+        if not path:
+            return {"error": "请选择保存位置"}
+        with self.lock:
+            if p.get("ids") is not None:
+                rows = self.db.get_many([int(i) for i in p["ids"]])
+            else:
+                rows = self.db.get_many(self.db.all_ids(self._query_text(p), p.get("scope") or "all",
+                                                        p.get("kind") or None, bool(p.get("review"))))
+        if not rows:
+            return {"error": "没有可导出的内容"}
+        try:
+            output.write_list(rows, path)
+        except OSError as e:
+            return {"error": "保存失败（文件是否正被 Excel 打开？）：%s" % e}
+        return {"ok": True, "path": path, "count": len(rows)}
+
+    def open_any(self, path):
+        """打开输出文件夹、清单等（只允许打开存在的路径）。"""
+        if path and os.path.exists(path):
+            open_path(path)
+            return {"ok": True}
+        return {"error": "路径不存在"}
+
+    # ================= 后台任务 =================
+    def _progress(self, text, done, total):
+        self.progress = {"text": text, "done": done, "total": total}
+        self.emit("progress", text=text, done=done, total=total, job=self.job_kind)
+
+    def _start_job(self, kind, target, stop):
+        self.job_kind = kind
+        self.job_stop = stop
+        self.progress = {"text": "", "done": 0, "total": 0}
+        self.job = threading.Thread(target=target, daemon=True)
+        self.job.start()
+
+    def _job_done(self, kind, text, **extra):
+        self.job_stop = None
+        self.progress = {"text": "", "done": 0, "total": 0}
+        self.emit("job_done", job=kind, text=text, **extra)
+
+    def stop_job(self):
+        if self.job_stop:
+            self.job_stop()
+            return {"ok": True}
+        return {"ok": False}
+
+    def index_now(self, force=False, manual=False):
+        if self.busy():
+            return {"error": "有任务正在进行"}
+        if not self.settings.get("roots"):
+            return {"error": "还没有添加要索引的文件夹"}
+        holder = {}
+
+        def work():
+            db = DB(self.db_path)
+            ix = Indexer(db, dict(self.settings), extra_skip=[self.data_dir, self.index_dir],
+                         on_progress=lambda m, d, t: self._progress(m, d, t))
+            holder["ix"] = ix
+            try:
+                st = ix.run(force=force)
+                self.last_index = time.time()
+                if st.get("stopped"):
+                    text = "已停止。下次更新会从中断处继续。"
+                else:
+                    text = "索引已更新：新增 %d，更新 %d，移除 %d%s" % (
+                        st["new"], st["updated"], st["removed"],
+                        "，读取失败 %d" % st["errors"] if st["errors"] else "")
+                self._job_done("index", text, stats=st, manual=bool(manual))
+                if self.watcher is None and self.settings.get("realtime_watch", True):
+                    self.start_watcher()
+            except Exception as e:
+                self._job_done("index", "索引出错：%s" % e, error=True)
+            finally:
+                db.close()
+        self._start_job("index", work, lambda: holder.get("ix") and holder["ix"].stop())
+        return {"ok": True}
+
+    def _schedule_auto(self):
+        mins = int(self.settings.get("auto_update_minutes", 0) or 0)
+        if self._auto_timer:
+            self._auto_timer.cancel()
+            self._auto_timer = None
+        if mins > 0:
+            def tick():
+                self.index_now()
+                self._schedule_auto()
+            self._auto_timer = threading.Timer(mins * 60, tick)
+            self._auto_timer.daemon = True
+            self._auto_timer.start()
+
+    # ---------- 实时监控 ----------
+    def start_watcher(self):
+        self.stop_watcher()
+        if not self.settings.get("realtime_watch", True) or not self.settings.get("roots") or not W.AVAILABLE:
+            return False
+        if self.wdb is None:
+            self.wdb = DB(self.db_path)
+
+        def process(paths):
+            st = Indexer(self.wdb, dict(self.settings), extra_skip=[self.data_dir, self.index_dir]).process_paths(paths)
+            st["paths"] = [os.path.basename(x) for x in paths][:8]
+            return st
+        w = W.Watcher(self.settings["roots"], process, on_update=self._on_live)
+        if w.start():
+            self.watcher = w
+            return True
+        return False
+
+    def stop_watcher(self):
+        if self.watcher is not None:
+            self.watcher.stop()
+            self.watcher = None
+
+    def _on_live(self, st):
+        item = {"ts": time.time(), "time": time.strftime("%H:%M:%S"), "new": st.get("new", 0),
+                "updated": st.get("updated", 0), "removed": st.get("removed", 0),
+                "error": st.get("error", ""), "paths": st.get("paths", [])}
+        self.activity.appendleft(item)
+        self.emit("live", **item)
+
+    def activity_list(self):
+        return list(self.activity)
+
+    # ================= AI 整理 =================
+    def _ai_ids(self, what, ids=None):
+        if what == "ids":
+            with self.lock:
+                return [r["id"] for r in self.db.get_many([int(i) for i in ids or []]) if r["kind"] != "文件夹"]
+        with self.lock:
+            return self.db.ids_needing_ai(what == "review", parse_exts(self.settings.get("ai_skip_exts", "")))
+
+    def ai_plan(self, what, ids=None):
+        """批量整理前的提示：多少个文件、用哪个模型、预计用量、今天已用。"""
+        if not ai.any_ready(self.settings):
+            return {"error": "还没有可用的 AI 模型，请先到“设置 → AI 模型”添加并填写 API Key。", "need_setup": True}
+        all_ids = self._ai_ids(what, ids)
+        cap = int(self.settings.get("ai_batch_max", 500) or 0)
+        n = min(len(all_ids), cap) if cap else len(all_ids)
+        est = n * (int(self.settings.get("ai_max_chars", 3000)) + 900)
+        u = ai.usage().totals(None, "day") if ai.usage() else {"calls": 0, "tokens": 0, "cost": 0.0}
+        return {"count": n, "total": len(all_ids), "model": self.route_name("analyze"), "est_tokens": est,
+                "max_chars": int(self.settings.get("ai_max_chars", 3000)),
+                "mask": bool(self.settings.get("ai_mask_sensitive", True)),
+                "fallback": bool(self.settings.get("ai_fallback", True)), "today": u}
+
+    def ai_run(self, what, ids=None):
+        if self.busy():
+            return {"error": "有任务正在进行，请稍后再试"}
+        if not ai.any_ready(self.settings):
+            return {"error": "还没有可用的 AI 模型", "need_setup": True}
+        todo = self._ai_ids(what, ids)
+        cap = int(self.settings.get("ai_batch_max", 500) or 0)
+        if cap:
+            todo = todo[:cap]
+        if not todo:
+            return {"error": "没有需要整理的文件"}
+        stop = threading.Event()
+
+        def work():
+            db = DB(self.db_path)
+            ok = fail = 0
+            err = ""
+            used = set()
+            try:
+                for i, fid in enumerate(todo, 1):
+                    if stop.is_set():
+                        break
+                    r = db.get(fid)
+                    if not r:
+                        continue
+                    self._progress("AI 正在整理：" + r["name"], i, len(todo))
+                    try:
+                        data = ai.analyze(self.settings, r["name"], os.path.basename(os.path.dirname(r["path"])),
+                                          r["content"] or "")
+                        db.set_ai(fid, data)
+                        used.add(ai.last_used())
+                        ok += 1
+                    except ai.QuotaError as e:
+                        fail += 1
+                        err = str(e)
+                        break
+                    except ai.AIError as e:
+                        fail += 1
+                        err = str(e)
+                        if "Key" in err or "余额" in err or "连接" in err or "没有可用" in err:
+                            break
+                txt = "AI 整理完成：成功 %d，失败 %d" % (ok, fail)
+                self._job_done("ai", txt, ok=ok, fail=fail, err=err, used="、".join(sorted(x for x in used if x)))
+            finally:
+                db.close()
+        self._start_job("ai", work, stop.set)
+        return {"ok": True, "count": len(todo)}
+
+    def review_list(self, limit=200):
+        with self.lock:
+            rows, terms, total, ms = self.db.search("", review_only=True, sort="mtime", desc=True, limit=limit)
+            return {"rows": [self._row(r) for r in rows], "total": total}
+
+    # ================= 文件夹 =================
+    def roots_info(self):
+        out = []
+        with self.lock:
+            for r in self.settings.get("roots", []):
+                like = r.rstrip("\\/")
+                n = self.db.conn.execute(
+                    "SELECT COUNT(*) n, SUM(method IN ('text','ocr','mixed')) c FROM files WHERE path LIKE ? OR path LIKE ?",
+                    (like + "/%", like + "\\%")).fetchone()
+                out.append({"path": r, "name": os.path.basename(like) or r, "available": os.path.isdir(r),
+                            "files": n["n"] or 0, "content": n["c"] or 0})
+        return {"roots": out, "watching": self.watcher is not None,
+                "failed": list(self.watcher.failed) if self.watcher else []}
+
+    def roots_set(self, roots):
+        roots = [os.path.normpath(r) for r in roots if r and r.strip()]
+        roots = list(dict.fromkeys(roots))
+        self.settings["roots"] = roots
+        config.save(self.settings)
+        self.stop_watcher()                  # 索引完成后按新的文件夹重新开始监控
+        if roots:
+            if self.busy() and self.job_stop:
+                self.job_stop()
+                if self.job:
+                    self.job.join(timeout=10)
+            self.index_now()
+        return self.roots_info()
+
+    def roots_add(self, path):
+        if not path or not os.path.isdir(path):
+            return {"error": "文件夹不存在：%s" % path}
+        return self.roots_set(self.settings.get("roots", []) + [path])
+
+    def roots_remove(self, path):
+        return self.roots_set([r for r in self.settings.get("roots", []) if r != path])
+
+    # ================= 索引存储 =================
+    def index_storage(self):
+        with self.lock:
+            info = self.db.size_info()
+            n = self.db.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+        return {"dir": self.index_dir, "default": self.index_dir == self.data_dir, "files": n,
+                "bytes": info["bytes"], "size_h": fmt_size(info["bytes"]), "free_h": fmt_size(info["free"]),
+                "free": info["free"], "warning": self.index_warning, "busy": self.busy()}
+
+    def index_compact(self):
+        if self.busy():
+            return {"error": "有任务正在进行，请稍后再试"}
+
+        def work():
+            before = self.db.size_info()["bytes"]
+            try:
+                with self.lock:
+                    self.db.compact()
+                after = self.db.size_info()["bytes"]
+                self._job_done("storage", "压缩整理完成：%s → %s" % (fmt_size(before), fmt_size(after)))
+            except Exception as e:
+                self._job_done("storage", "压缩整理失败：%s" % e, error=True)
+        self._start_job("storage", work, None)
+        return {"ok": True}
+
+    def index_move(self, new_dir):
+        """把索引搬到别的文件夹（例如空间更大的磁盘）。原始文件不受影响。"""
+        new_dir = os.path.normpath(new_dir or self.data_dir)
+        if self.busy():
+            return {"error": "有任务正在进行，请稍后再试"}
+        if not os.path.isdir(new_dir):
+            return {"error": "文件夹不存在：%s" % new_dir}
+        if os.path.normcase(new_dir) == os.path.normcase(self.index_dir):
+            return {"error": "索引已经在这个位置"}
+        dest = os.path.join(new_dir, "index.db")
+        if os.path.exists(dest):
+            return {"error": "这个文件夹里已经有一份索引（index.db），请换一个文件夹"}
+        old_path = self.db_path
+        with self.lock:
+            self.stop_watcher()
+            if self.wdb is not None:
+                self.wdb.close()
+                self.wdb = None
+            self.db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self.db.close()
+            try:
+                shutil.copy2(old_path, dest + ".part")
+                os.replace(dest + ".part", dest)
+            except Exception as e:
+                try:
+                    os.remove(dest + ".part")
+                except OSError:
+                    pass
+                self.db = DB(old_path)
+                self.start_watcher()
+                return {"error": "搬移失败（原索引没有改动）：%s" % e}
+            self.db = DB(dest)
+            self.db_path, self.index_dir, self.index_warning = dest, new_dir, ""
+            self.settings["index_dir"] = "" if new_dir == os.path.normpath(self.data_dir) else new_dir
+            config.save(self.settings)
+            for f in (old_path, old_path + "-wal", old_path + "-shm"):
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+        self.start_watcher()
+        return self.index_storage()
+
+    def pick_folder(self):
+        if self.window is None:
+            return {"path": None}
+        import webview
+        res = self.window.create_file_dialog(webview.FileDialog.FOLDER)
+        return {"path": (res[0] if isinstance(res, (list, tuple)) else res) if res else None}
+
+    def pick_save(self, name):
+        if self.window is None:
+            return {"path": None}
+        import webview
+        res = self.window.create_file_dialog(webview.FileDialog.SAVE, save_filename=name,
+                                             file_types=("Excel 表格 (*.xlsx)",))
+        p = (res[0] if isinstance(res, (list, tuple)) else res) if res else None
+        if p and not p.lower().endswith(".xlsx"):
+            p += ".xlsx"
+        return {"path": p}
+
+    # ================= 设置 =================
+    def settings_get(self):
+        s = copy.deepcopy(self.settings)
+        return {"settings": s, "presets": providers.PRESETS, "limit_fields": providers.LIMIT_FIELDS,
+                "usage": self.usage_summary()}
+
+    def settings_save(self, new):
+        old = copy.deepcopy(self.settings)
+        allowed = set(config.DEFAULTS) - {"roots", "index_dir"}     # 索引位置只能用“搬移”改
+        for k, v in (new or {}).items():
+            if k in allowed:
+                self.settings[k] = v
+        config.save(self.settings)
+        keys = ("exclude_dirs", "skip_hidden", "name_only_exts", "no_ocr_dirs", "index_all_names", "realtime_watch")
+        changed = any(old.get(k) != self.settings.get(k) for k in keys)
+        if changed:
+            self.stop_watcher()
+            if self.settings.get("roots"):
+                self.index_now()
+        if old.get("auto_update_minutes") != self.settings.get("auto_update_minutes"):
+            self._schedule_auto()
+        return {"ok": True, "reindex": changed}
+
+    def provider_new(self, pid):
+        return providers.new_provider(pid)
+
+    def provider_test(self, cfg):
+        cfg = dict(cfg, enabled=True)
+        if not providers.is_ready(cfg):
+            return {"error": "请先填写 API Key、接口地址和模型名称"}
+        try:
+            ai.test_connection(self.settings, cfg)
+            return {"ok": True, "text": "连接成功：%s" % providers.label(cfg)}
+        except ai.AIError as e:
+            return {"error": str(e)}
+        except Exception as e:
+            return {"error": "%s：%s" % (type(e).__name__, e)}
+
+    def usage_summary(self):
+        u = ai.usage()
+        if not u:
+            return {}
+        d, m = u.totals(None, "day"), u.totals(None, "month")
+        cfgs = {p["uid"]: p for p in self.settings.get("ai_providers", [])}
+        per = []
+        for r in u.by_provider("month"):
+            per.append({"uid": r["provider"], "name": r["pname"], "model": r["model"], "calls": r["n"],
+                        "tokens": r["tok"], "cost": round(r["cost"], 4), "exists": r["provider"] in cfgs})
+        recent = [{"time": time.strftime("%m-%d %H:%M:%S", time.localtime(r["ts"])), "name": r["pname"],
+                   "model": r["model"], "task": quota.TASK_NAMES.get(r["task"], r["task"]), "tin": r["tin"],
+                   "tout": r["tout"], "cost": round(r["cost"], 4), "ok": bool(r["ok"]), "err": r["err"] or ""}
+                  for r in u.recent(200)]
+        return {"day": d, "month": m, "per": per, "recent": recent}
+
+
+def _context(text, terms, width=40):
+    low = text.lower()
+    for t in terms:
+        i = low.find(t.lower()) if t else -1
+        if i >= 0:
+            a = max(0, i - width)
+            return " ".join(text[a:i + len(t) + width].split())
+    return ""
+
+
+class Bridge:
+    """暴露给网页的唯一对象：只有 call() 一个方法，按名字转给 Backend（只允许白名单里的接口）。"""
+    ALLOWED = {
+        "state", "poll", "startup", "search", "ai_find", "detail", "open", "set_user", "syntax_help",
+        "basket_add", "basket_add_search", "basket_remove", "basket_clear", "basket_list",
+        "export", "export_list", "open_any", "stop_job", "index_now", "activity_list",
+        "ai_plan", "ai_run", "review_list", "roots_info", "roots_set", "roots_add", "roots_remove",
+        "pick_folder", "pick_save", "settings_get", "settings_save", "provider_new", "provider_test",
+        "usage_summary", "index_storage", "index_compact", "index_move",
+    }
+
+    def __init__(self, backend):
+        self._b = backend
+
+    def call(self, name, args=None):
+        if name not in self.ALLOWED:
+            return {"error": "未知接口：%s" % name}
+        try:
+            return getattr(self._b, name)(*(args or []))
+        except Exception as e:  # 界面上显示错误，而不是静默失败
+            return {"error": "%s：%s" % (type(e).__name__, e)}
