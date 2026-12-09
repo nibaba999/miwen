@@ -25,6 +25,8 @@ DEFAULTS = {
                                  # 这些类型只索引文件名，不读取内容（默认只有日志等机器生成的文件）
     "ai_skip_exts": ".md;.log;.json;.xml;.html;.htm",  # 这些类型即使读了内容也不交给 AI 批量整理
     "no_ocr_dirs": [],           # 这些文件夹（或含此名称的文件夹）里的图片 / 扫描件不做 OCR
+    "auto_check_update": True,   # 每天启动后到 GitHub 看一次有没有新版本（只看，不自动安装）
+    "update_last_check": 0,      # 上次自动检查的时间
     "run_in_background": True,   # 关闭窗口后在后台继续运行（Windows 托盘 / Mac 程序坞），实时监控不中断
     "bg_hint_shown": False,      # 已经提示过“还在后台运行”
     "realtime_watch": True,      # 实时监控文件变化（新建、修改、删除、改名后几秒内更新索引）

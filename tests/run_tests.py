@@ -34,6 +34,9 @@ import watcher as W  # noqa: E402
 RESULTS = []
 
 
+os.environ["MIWEN_NO_UPDATE_CHECK"] = "1"      # 测试时不连 GitHub
+
+
 def check(name, cond, detail=""):
     RESULTS.append((name, bool(cond), detail))
     print(("  ✅ " if cond else "  ❌ ") + name + ("" if cond else "  —— " + str(detail)))
@@ -305,6 +308,7 @@ def main():
     storage_tests(tmp)
     agent_tests(tmp)
     background_tests(tmp)
+    update_tests(tmp)
 
     section("5. 输出（复制文件 + Excel 清单 + 压缩包）")
     rows_all = d.get_many(d.all_ids("ext:jpg;png;pdf"))
@@ -495,6 +499,129 @@ def multi_model_tests(tmp, url, P_DS):
     bp = {r["provider"]: r for r in u.by_provider("month")}
     check("按模型汇总本月用量", "q1" in bp and bp["q1"]["n"] == 2 and "cl" in bp, list(bp))
     ai.set_usage_path(os.path.join(tmp, "usage.db"))
+
+
+def update_tests(tmp):
+    """在线更新：不连网，用假的 GitHub 回答来测。"""
+    import hashlib, io, json as _json
+    import updater
+    section("4h. 在线更新（检查 / 下载 / 校验）")
+    check("版本号比较：1.10.0 比 1.9.2 新", updater.is_newer("v1.10.0", "1.9.2"))
+    check("版本号比较：相同版本不算新", not updater.is_newer("v1.3.0", "1.3") and not updater.is_newer("v1.2.9", "1.3.0"))
+    payload = b"MIWEN-INSTALLER" * 5000
+    sha = hashlib.sha256(payload).hexdigest()
+    rel = {"tag_name": "v9.0.0", "name": "觅文 v9.0.0", "body": "改了很多\n---\n下载说明", "html_url": "https://github.com/nibaba999/miwen/releases/tag/v9.0.0",
+           "published_at": "2030-01-02T00:00:00Z", "assets": [
+               {"name": "MiWen-Windows-Setup.exe", "size": len(payload), "digest": "sha256:" + sha,
+                "browser_download_url": "https://github.com/nibaba999/miwen/releases/download/v9.0.0/MiWen-Windows-Setup.exe"},
+               {"name": "MiWen-Mac-AppleSilicon.dmg", "size": 1, "digest": "", "browser_download_url": "https://github.com/x/y"}]}
+
+    class Resp(io.BytesIO):
+        def __init__(self, data, url):
+            super().__init__(data)
+            self.headers = {"Content-Length": str(len(data))}
+            self._u = url
+        def geturl(self):
+            return self._u
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            self.close()
+
+    body = {"data": payload}
+    real_open = updater._open
+    seen = []
+
+    def fake_open(url, timeout=20):
+        updater._check_url(url)
+        seen.append(url)
+        if url == updater.API:
+            return Resp(_json.dumps(rel).encode(), url)
+        return Resp(body["data"], url)
+    updater._open = fake_open
+    try:
+        info = updater.check("1.3.0", suffix="-Windows-Setup.exe")
+        check("检查更新：认出新版本 v9.0.0", info["newer"] and info["latest"] == "v9.0.0")
+        check("检查更新：挑中这台电脑对应的安装包和校验值", info["asset"] and info["asset"]["name"] == "MiWen-Windows-Setup.exe" and info["asset"]["sha256"] == sha)
+        check("检查更新：只连接 GitHub 的固定地址", seen == [updater.API])
+        old = updater.check("9.0.0", suffix="-Windows-Setup.exe")
+        check("已是最新版本时不提示更新", not old["newer"])
+        legacy = dict(rel, assets=[dict(rel["assets"][0], name="WenSuo-Windows-Setup.exe")])
+        updater._open = lambda url, timeout=20: Resp(_json.dumps(legacy).encode(), url)
+        check("旧名字（文索）的安装包也能认出来", updater.check("1.0", suffix="-Windows-Setup.exe")["asset"]["name"] == "WenSuo-Windows-Setup.exe")
+        updater._open = fake_open
+        dd = os.path.join(tmp, "upd")
+        prog = []
+        path = updater.download(info["asset"], dd, lambda d, t, s: prog.append(d))
+        check("下载安装包并通过 SHA-256 校验", os.path.exists(path) and open(path, "rb").read() == payload and prog[-1] == len(payload))
+        body["data"] = payload[:-1] + b"X"
+        try:
+            updater.download(info["asset"], os.path.join(tmp, "upd2"))
+            bad = False
+        except updater.UpdateError:
+            bad = not os.listdir(os.path.join(tmp, "upd2"))
+        check("安装包被改动过：拒绝并删掉", bad)
+        body["data"] = payload
+        try:
+            updater.download(info["asset"], os.path.join(tmp, "upd3"), stop=lambda: True)
+            cancelled = False
+        except updater.UpdateError as e:
+            cancelled = "取消" in str(e)
+        check("下载可以取消", cancelled)
+        try:
+            updater.download(dict(info["asset"], url="https://evil.example.com/a.exe"), os.path.join(tmp, "upd4"))
+            refused = False
+        except updater.UpdateError:
+            refused = True
+        check("不是 GitHub 的下载地址一律拒绝", refused)
+        try:
+            updater._check_url("http://github.com/nibaba999/miwen")
+            refused = False
+        except updater.UpdateError:
+            refused = True
+        check("不走 https 的地址也拒绝", refused)
+
+        def down(url, timeout=20):
+            raise OSError("network is unreachable")
+        updater._open = down
+        try:
+            updater.check("1.0")
+            friendly = False
+        except updater.UpdateError as e:
+            friendly = "GitHub" in str(e)
+        check("没网时给出能看懂的提示", friendly)
+        updater._open = fake_open
+
+        # 后端：检查 → 下载 → 准备安装
+        import backend as _bk
+        ud = os.path.join(tmp, "upd_be"); os.makedirs(ud, exist_ok=True)
+        orig_dd = config.data_dir
+        config.data_dir = lambda: ud
+        bk = _bk.Backend(data_dir=ud)
+        old_suffix = updater.asset_suffix
+        updater.asset_suffix = lambda: "-Windows-Setup.exe"
+        try:
+            r = bk.update_check()
+            check("界面：检查更新返回新版本", r.get("newer") is True)
+            bk.update_download()
+            t0 = time.time()
+            while bk.upd["state"] == "downloading" and time.time() - t0 < 10:
+                time.sleep(0.05)
+            ui = bk.update_info()
+            check("界面：后台下载完成，状态变为可安装", ui["state"] == "ready" and os.path.exists(ui["path"]))
+            check("界面：源码运行时不会自动安装", bool(bk.update_install().get("error")))
+            evs = [e["type"] for e in bk.poll()]
+            check("下载完成后通知界面", "update_ready" in evs)
+            check("设置里能关掉自动检查", "auto_check_update" in config.DEFAULTS)
+            sh = updater.mac_script(123, "/tmp/a b/MiWen.dmg", "/Applications/文索.app", "/tmp/u.log")
+            ok = subprocess.run(["bash", "-n"], input=sh.encode(), capture_output=True).returncode == 0 if shutil.which("bash") else True
+            check("Mac 更新脚本：路径带空格也安全，语法正确", ok and "'/tmp/a b/MiWen.dmg'" in sh and "PID=123;" in sh)
+        finally:
+            updater.asset_suffix = old_suffix
+            config.data_dir = orig_dd
+            bk.shutdown()
+    finally:
+        updater._open = real_open
 
 
 def background_tests(tmp):
@@ -1110,7 +1237,7 @@ def gui_tests(tmp, fx, url):
     check("界面：网页用到的接口都在白名单内", used <= backend.Bridge.ALLOWED, used - backend.Bridge.ALLOWED)
     check("界面：白名单接口都在后台实现", all(callable(getattr(b, n, None)) for n in backend.Bridge.ALLOWED))
     check("界面：拒绝白名单以外的调用", "error" in api("_save_basket") and "error" in api("__init__"))
-    for page in ("pageSearch", "aiFind", "aiExtract", "pageBasket", "pageOrganize", "pageIndex", "pageSettings", "jobInfoHtml"):
+    for page in ("pageSearch", "aiFind", "aiExtract", "pageBasket", "pageOrganize", "pageIndex", "pageSettings", "jobInfoHtml", "renderUpdate", "installUpdate"):
         check("界面：包含模块 %s" % page, ("function %s" % page) in js)
 
     # ---- 启动 ----

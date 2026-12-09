@@ -66,4 +66,4 @@ Name: "{autoprograms}\觅文"; Filename: "{app}\MiWen.exe"
 Name: "{autodesktop}\觅文"; Filename: "{app}\MiWen.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\MiWen.exe"; Description: "{cm:LaunchProgram,觅文}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\MiWen.exe"; Description: "{cm:LaunchProgram,觅文}"; Flags: nowait postinstall

@@ -51,6 +51,17 @@ function toast(msg, type = "info", ms = 2600) {
   setTimeout(() => el.remove(), ms);
 }
 
+function toastAction(msg, label, fn, ms = 12000) {
+  const el = document.createElement("div");
+  el.className = "toast info act";
+  el.innerHTML = icon("info") + `<span>${esc(msg)}</span><button class="btn sm primary">${esc(label)}</button><button class="btn sm ghost icon" title="关闭">${icon("x")}</button>`;
+  const [go1, x] = $$("button", el);
+  go1.onclick = () => { el.remove(); fn(); };
+  x.onclick = () => el.remove();
+  $("#toasts").appendChild(el);
+  setTimeout(() => el.remove(), ms);
+}
+
 function modal({ title, body = "", buttons = [{ text: "知道了", cls: "primary", value: true }], wide = false, onMount }) {
   return new Promise((resolve) => {
     const m = document.createElement("div");
@@ -947,6 +958,7 @@ function bindStatusCard() {
 
 // ================= 设置 =================
 const GENERAL = [
+  ["auto_check_update", "bool", "自动检查新版本", "每天最多到 GitHub 看一次，有新版本时提醒你；只看不装，装不装由你决定"],
   ["run_in_background", "bool", "关闭窗口后在后台继续运行", "实时监控不中断。Windows 点任务栏右下角的觅文图标、Mac 点程序坞图标就能打开；要彻底退出，Windows 右键托盘图标选“退出觅文”，Mac 按 ⌘Q"],
   ["realtime_watch", "bool", "实时监控文件变化", "新建、修改、删除、改名后几秒内自动更新索引"],
   ["ocr_enabled", "bool", "识别图片和扫描件里的文字（本机 OCR）", "完全在本机进行，不联网"],
@@ -1011,10 +1023,119 @@ function bindFields(root, obj = S.cfg) {
 
 function setGeneral(body) {
   body.innerHTML = `<div class="stack" style="max-width:760px">
+    <div class="card" id="updCard"><div class="card-h"><h3>版本与更新</h3></div><div class="card-b"><span class="muted small">正在读取…</span></div></div>
     <div class="card" id="storageCard"><div class="card-h"><h3>索引存储</h3></div><div class="card-b"><span class="muted small">正在读取…</span></div></div>
     <div class="card"><div class="card-h"><h3>索引与识别</h3></div><div class="card-b">${GENERAL.filter((f) => f[1] === "bool").map((f) => fieldHtml(f)).join("")}</div></div>
     <div class="card"><div class="card-h"><h3>数值</h3></div><div class="card-b grid2">${GENERAL.filter((f) => f[1] !== "bool").map((f) => fieldHtml(f)).join("")}</div></div></div>`;
   renderStorage();
+  renderUpdate();
+}
+
+// ---------- 在线更新 ----------
+function fmtMB(n) { return (n / 1048576).toFixed(n > 100 * 1048576 ? 0 : 1) + " MB"; }
+
+async function renderUpdate(fresh = false) {
+  const box = $("#updCard .card-b");
+  if (!box) return;
+  const u = await api("update_info");
+  S.upd = u;
+  const info = u.info;
+  let main;
+  if (u.state === "downloading") {
+    const pct = u.total ? Math.floor((u.done / u.total) * 100) : 0;
+    main = `<div><b>正在下载 ${esc(info.latest)}</b> <span class="muted small">${fmtMB(u.done)} / ${fmtMB(u.total)}</span></div>
+      <div class="bar" style="margin:8px 0"><i style="width:${pct}%"></i></div>
+      <div class="row" style="gap:8px"><button class="btn" id="updCancel">取消</button><span class="muted small">可以继续用觅文，下载好了会提醒你</span></div>`;
+  } else if (u.state === "ready") {
+    main = `<div><b>${esc(info.latest)} 已下载好</b>，安装包已通过校验。</div>
+      <div class="row" style="gap:8px;margin-top:10px"><button class="btn primary" id="updInstall">立即安装并重启</button></div>
+      <small class="muted" style="display:block;margin-top:6px">觅文会先退出，安装完成后自动打开新版本。索引和设置都会保留。</small>`;
+  } else if (info && info.newer) {
+    const a = info.asset;
+    main = `<div><b>发现新版本 ${esc(info.latest)}</b> <span class="muted small">${esc(info.published)} 发布${a ? " · " + fmtMB(a.size) : ""}</span></div>
+      <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+        ${u.can_install && a ? `<button class="btn primary" id="updGet">下载并安装</button>` : ""}
+        <button class="btn${u.can_install && a ? "" : " primary"}" id="updPage">打开下载页</button>
+        <button class="btn ghost" id="updNotes">看看更新了什么</button></div>
+      ${u.can_install ? "" : `<small class="muted" style="display:block;margin-top:6px">从源码运行时不能自动安装，请到下载页下载。</small>`}`;
+  } else if (info) {
+    main = `<div>✅ 已是最新版本 <span class="muted small">（GitHub 上最新的是 ${esc(info.latest)}）</span></div>
+      <div class="row" style="gap:8px;margin-top:10px"><button class="btn" id="updCheck">再检查一次</button></div>`;
+  } else {
+    main = `<div class="row" style="gap:8px"><button class="btn" id="updCheck">检查更新</button></div>`;
+  }
+  box.innerHTML = `<div class="muted small" style="margin-bottom:8px">当前版本：<b>v${esc(u.current)}</b></div>${main}
+    ${u.error ? `<div class="small" style="color:var(--red);margin-top:8px">${esc(u.error)}</div>` : ""}
+    <small class="muted" style="display:block;margin-top:8px">只连接 GitHub 查看和下载觅文的正式版本，不上传任何文件或个人信息；下载的安装包会核对校验值，对不上不会安装。</small>`;
+  const on = (id, f) => { const b = $("#" + id); if (b) b.onclick = f; };
+  on("updCheck", async (ev) => {
+    ev.target.disabled = true; ev.target.innerHTML = `<span class="spin s"></span> 正在检查…`;
+    const r = await api("update_check");
+    if (r && !r.error && !r.newer) toast("已是最新版本", "ok");
+    renderUpdate();
+  });
+  on("updGet", async () => { const r = await api("update_download"); if (r.error) toast(r.error, "err", 5000); renderUpdate(); });
+  on("updCancel", async () => { await api("update_cancel"); setTimeout(renderUpdate, 600); });
+  on("updPage", () => api("update_open_page"));
+  on("updNotes", showUpdateNotes);
+  on("updInstall", installUpdate);
+  clearTimeout(S.updTimer);
+  if (u.state === "downloading") S.updTimer = setTimeout(renderUpdate, 700);
+  renderUpdBadge();
+}
+
+// 更新说明是 Markdown：只认标题、列表、粗体和代码，其余按普通文字显示（先转义，不会执行任何 HTML）
+function miniMd(text) {
+  const inline = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>");
+  const out = [];
+  let list = 0;
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/\s+$/, "");
+    const m = line.match(/^(\s*)[-*] (.*)$/);
+    if (m) {
+      const depth = m[1].length >= 2 ? 2 : 1;
+      while (list < depth) { out.push("<ul>"); list++; }
+      while (list > depth) { out.push("</ul>"); list--; }
+      out.push(`<li>${inline(m[2])}</li>`);
+      continue;
+    }
+    while (list) { out.push("</ul>"); list--; }
+    const h = line.match(/^(#{1,4}) (.*)$/);
+    if (h) out.push(`<div class="md-h${h[1].length > 2 ? " s" : ""}">${inline(h[2])}</div>`);
+    else if (line.trim()) out.push(`<p>${inline(line)}</p>`);
+  }
+  while (list) { out.push("</ul>"); list--; }
+  return out.join("");
+}
+
+function showUpdateNotes() {
+  const info = S.upd && S.upd.info;
+  if (!info) return;
+  const notes = (info.notes || "").split(/\n---\n|\n## ⬇️/)[0].replace(/\r/g, "");
+  modal({ title: info.name || info.latest, wide: true, body: `<div class="upd-notes">${miniMd(notes)}</div>`,
+    buttons: [{ text: "关闭", value: 0 }, { text: "去设置里更新", cls: "primary", value: 1 }] })
+    .then((v) => { if (v === 1) pageSettingsGeneral(); });
+}
+
+function pageSettingsGeneral() { go("settings"); S.settingsTab = "general"; pageSettings({ tab: "general" }); }
+
+async function installUpdate() {
+  const ok = await modal({ title: "安装新版本", body: "觅文会先退出，然后安装新版本，装好后自动打开。<br>正在进行的索引会在下次打开时继续。",
+    buttons: [{ text: "稍后", value: 0 }, { text: "立即安装", cls: "primary", value: 1 }] });
+  if (ok !== 1) return;
+  const r = await api("update_install");
+  if (r.error) return toast(r.error, "err", 6000);
+  if (r.how === "manual") toast("已打开安装包：请把觅文拖进“应用程序”替换旧版本", "ok", 8000);
+  else toast("正在退出并安装新版本…", "ok", 6000);
+}
+
+function renderUpdBadge() {
+  const u = S.upd, nav = $('.nav [data-page="settings"]');
+  if (!nav) return;
+  let b = $(".upd-dot", nav);
+  const has = u && (u.state === "ready" || (u.info && u.info.newer));
+  if (has && !b) { b = document.createElement("span"); b.className = "upd-dot"; b.title = "有新版本"; nav.appendChild(b); }
+  if (!has && b) b.remove();
 }
 
 async function renderStorage() {
@@ -1339,6 +1460,16 @@ async function pollEvents() {
         if (S.page === "search" && !S.aiMode) after = () => doSearch(true);   // 先刷新统计，再刷新首页 / 结果
         if (S.page === "index") after = pageIndex;
       }
+    } else if (e.type === "update_available") {
+      S.upd = await api("update_info"); renderUpdBadge();
+      toastAction(`觅文有新版本 ${e.latest} 了`, "看看", showUpdateNotes);
+    } else if (e.type === "update_ready") {
+      S.upd = await api("update_info"); renderUpdBadge();
+      if (S.page === "settings") renderUpdate();
+      toastAction(`新版本 ${e.latest} 已下载好`, "立即安装", installUpdate);
+    } else if (e.type === "update_failed") {
+      toast(e.text, "err", 6000);
+      if (S.page === "settings") renderUpdate();
     } else if (e.type === "live") {
       needState = true;
       S.lastLive = `${e.time} 更新：${(e.paths || []).slice(0, 2).join("、")}`;

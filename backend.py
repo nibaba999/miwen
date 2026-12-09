@@ -21,6 +21,7 @@ import config
 import extractors
 import output
 import providers
+import updater
 import query as Q
 import quota
 import watcher as W
@@ -158,6 +159,8 @@ class Backend:
         self._basket_path = os.path.join(self.data_dir, "basket.json")
         self.basket = self._load_basket()
         self._auto_timer = None
+        self.upd = {"state": "idle", "info": None, "done": 0, "total": 0, "path": "", "error": ""}   # 在线更新
+        self._upd_stop = False
         self.start_page = ""                     # 启动后打开的页面（MIWEN_OPEN，演示 / 检查用）
 
     # ================= 基础 =================
@@ -177,6 +180,7 @@ class Backend:
         if self.settings.get("roots"):
             self.index_now()
         self._schedule_auto()
+        self._auto_update_check()
         return self.state()
 
     def shutdown(self):
@@ -818,7 +822,7 @@ class Backend:
 
     def settings_save(self, new):
         old = copy.deepcopy(self.settings)
-        allowed = set(config.DEFAULTS) - {"roots", "index_dir"}     # 索引位置只能用“搬移”改
+        allowed = set(config.DEFAULTS) - {"roots", "index_dir", "update_last_check", "bg_hint_shown"}   # 索引位置只能用“搬移”改
         for k, v in (new or {}).items():
             if k in allowed:
                 self.settings[k] = v
@@ -832,6 +836,103 @@ class Backend:
         if old.get("auto_update_minutes") != self.settings.get("auto_update_minutes"):
             self._schedule_auto()
         return {"ok": True, "reindex": changed}
+
+    # ================= 在线更新 =================
+    def update_info(self):
+        import agent
+        return dict(self.upd, current=agent.VERSION, can_install=updater.can_install(), page=updater.PAGE,
+                    auto=bool(self.settings.get("auto_check_update", True)))
+
+    def update_check(self, quiet=False):
+        """到 GitHub 看最新版本。quiet=True 是启动后的自动检查：只在有新版本时提醒。"""
+        import agent
+        try:
+            info = updater.check(agent.VERSION)
+        except updater.UpdateError as e:
+            if not quiet:
+                self.upd.update(error=str(e))
+            return {"error": str(e)}
+        self.upd.update(info=info, error="")
+        if quiet and info["newer"]:
+            self.emit("update_available", latest=info["latest"])
+        return info
+
+    def _auto_update_check(self):
+        if not self.settings.get("auto_check_update", True) or os.environ.get("MIWEN_NO_UPDATE_CHECK"):
+            return
+        if time.time() - float(self.settings.get("update_last_check") or 0) < 20 * 3600:
+            return
+
+        def run():
+            time.sleep(8)                                # 先让索引和界面跑起来
+            self.update_check(quiet=True)
+            self.settings["update_last_check"] = time.time()
+            try:
+                config.save(self.settings)
+            except OSError:
+                pass
+        threading.Thread(target=run, daemon=True, name="miwen-update-check").start()
+
+    def update_download(self):
+        """后台下载新版本的安装包（和索引互不影响），完成后提示安装。"""
+        info = self.upd.get("info")
+        if not info or not info.get("newer"):
+            return {"error": "请先检查更新"}
+        if not info.get("asset"):
+            return {"error": "这个版本没有适合这台电脑的安装包，请打开下载页看看"}
+        if self.upd["state"] == "downloading":
+            return {"ok": True}
+        self._upd_stop = False
+        self.upd.update(state="downloading", done=0, total=info["asset"]["size"], path="", error="")
+
+        def prog(done, total, secs):
+            self.upd.update(done=done, total=total)
+
+        def run():
+            try:
+                path = updater.download(info["asset"], os.path.join(self.data_dir, "updates"), prog,
+                                        stop=lambda: self._upd_stop)
+                self.upd.update(state="ready", path=path)
+                self.emit("update_ready", latest=info["latest"])
+            except updater.UpdateError as e:
+                self.upd.update(state="idle", error=str(e))
+                self.emit("update_failed", text=str(e))
+        threading.Thread(target=run, daemon=True, name="miwen-update-download").start()
+        return {"ok": True}
+
+    def update_open_page(self):
+        """用浏览器打开觅文在 GitHub 上的下载页（地址固定，不接受外部传入）。"""
+        import webbrowser
+        info = self.upd.get("info") or {}
+        url = info.get("page") or updater.PAGE
+        if not url.startswith("https://github.com/" + updater.REPO + "/"):
+            url = updater.PAGE
+        webbrowser.open(url)
+        return {"ok": True}
+
+    def update_cancel(self):
+        self._upd_stop = True
+        return {"ok": True}
+
+    def update_install(self):
+        """启动安装，然后退出觅文（安装完成后会自动打开新版本）。"""
+        if self.upd["state"] != "ready" or not os.path.exists(self.upd["path"]):
+            return {"error": "安装包还没下载好"}
+        if not updater.can_install():
+            return {"error": "源码运行时不能自动安装，请到下载页下载"}
+        try:
+            r = updater.install(self.upd["path"], self.data_dir)
+        except (updater.UpdateError, OSError) as e:
+            return {"error": "启动安装失败：%s" % e}
+        bg = getattr(self, "background", None)
+        if r.get("how") != "manual":
+            def bye():
+                if bg is not None:
+                    bg.quit()
+                else:
+                    os._exit(0)
+            threading.Timer(1.0, bye).start()
+        return r
 
     def provider_new(self, pid):
         return providers.new_provider(pid)
@@ -980,6 +1081,7 @@ class Bridge:
         "basket_add", "basket_add_search", "basket_remove", "basket_clear", "basket_list",
         "export", "export_list", "open_any", "stop_job", "index_now", "activity_list", "job_info",
         "ai_extract", "export_extract", "suggest",
+        "update_info", "update_check", "update_download", "update_cancel", "update_open_page", "update_install",
         "ai_plan", "ai_run", "review_list", "roots_info", "roots_set", "roots_add", "roots_remove",
         "pick_folder", "pick_save", "settings_get", "settings_save", "provider_new", "provider_test",
         "usage_summary", "index_storage", "index_compact", "index_move",
