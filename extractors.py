@@ -61,6 +61,8 @@ VERSION = 3
 # 并按线程数分配 CPU 核心，避免互相抢占。
 _tls = threading.local()
 OCR_THREADS = 0          # 每个引擎用的 CPU 线程数；0 = 自动（最多 2 个，不占满整台电脑）
+OCR_HOOK = None          # 建索引时设为 CPU 限速器：每次 OCR 前先看看 CPU 是否超额
+OCR_ENGINE = "auto"      # auto：Mac 用系统自带的文字识别（快 7 倍、省 CPU），其他系统用内置 OCR；builtin：总用内置 OCR
 
 # PDF 库（PyMuPDF）不是线程安全的：打开、取文字、渲染页面都要排队；OCR 本身可以并行
 FITZ_LOCK = threading.RLock()
@@ -98,10 +100,76 @@ def _shrink(img, max_side):
     return cv2.resize(img, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
 
 
+_vision_ok = None
+
+
+def vision_available():
+    """Mac 系统自带的文字识别（Vision，用神经网络引擎 / 显卡，几乎不占 CPU）能不能用。"""
+    global _vision_ok
+    if _vision_ok is None:
+        _vision_ok = False
+        if sys.platform == "darwin":
+            try:
+                import Vision  # noqa: F401
+                _vision_ok = True
+            except Exception:
+                pass
+    return _vision_ok
+
+
+def ocr_engine_name():
+    return "vision" if OCR_ENGINE != "builtin" and vision_available() else "builtin"
+
+
+def _vision_ocr(img):
+    """用 Mac 自带的 Vision 识别，返回和内置 OCR 一样的格式：[(四个角坐标, 文字, 置信度), ...]。"""
+    import cv2
+    import Vision
+    from Foundation import NSData
+    ok, buf = cv2.imencode(".png", img)
+    if not ok:
+        raise RuntimeError("图片编码失败")
+    b = buf.tobytes()
+    h, w = img.shape[:2]
+    handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(NSData.dataWithBytes_length_(b, len(b)), None)
+    req = Vision.VNRecognizeTextRequest.alloc().init()
+    req.setRecognitionLanguages_(["zh-Hans", "zh-Hant", "en-US"])
+    req.setRecognitionLevel_(0)              # 准确模式
+    req.setUsesLanguageCorrection_(True)
+    ok, err = handler.performRequests_error_([req], None)
+    if not ok:
+        raise RuntimeError(str(err))
+    out = []
+    for r in req.results() or []:
+        cands = r.topCandidates_(1)
+        if not cands:
+            continue
+        c = cands[0]
+        bb = r.boundingBox()                  # 0～1 的比例，原点在左下角
+        x0, x1 = bb.origin.x * w, (bb.origin.x + bb.size.width) * w
+        yt, yb = (1 - bb.origin.y - bb.size.height) * h, (1 - bb.origin.y) * h
+        # Vision 的置信度很粗（常见 0.3 / 0.5 / 1.0），0.5 也多半是对的：换算到和内置 OCR 相近的范围
+        conf = 0.6 + 0.4 * float(c.confidence())
+        out.append(([[x0, yt], [x1, yt], [x1, yb], [x0, yb]], str(c.string()), conf))
+    return out
+
+
 def ocr_array(img, max_side=1600):
     """返回 (文字, 平均置信度)。"""
+    if OCR_HOOK is not None:
+        OCR_HOOK()
     img = _shrink(img, max_side)
-    result, _ = get_ocr()(img)
+    result = None
+    if ocr_engine_name() == "vision":
+        try:
+            result = _vision_ocr(img)
+        except Exception:
+            result = None                     # 系统识别出错：改用内置 OCR
+        # 系统识别对很模糊、很小的字不敏感；一个字都没认出来时，再用内置 OCR 补一次
+        if not result:
+            result = None
+    if result is None:
+        result, _ = get_ocr()(img)
     if not result:
         return "", 0.0
     # 按行排序：先按纵坐标分组，再按横坐标
@@ -125,6 +193,66 @@ def ocr_array(img, max_side=1600):
     total = sum(len(t[3]) for t in items) or 1
     conf = sum(t[4] * len(t[3]) for t in items) / total  # 按字数加权
     return out, conf
+
+
+# ---------- 名称已经说明了内容的图片 / 扫描件：不做 OCR ----------
+SKIP_NOTE = "名称已说明内容，未做 OCR"
+# 相机、手机、截图、聊天软件自动起的名字：看不出内容
+_AUTO_NAME_RE = re.compile(
+    r"(heic|heif|jpe?g|png|img|dsc|dscn|dcim|pxl|mvimg|photo|image|picture|pic|screenshot|screen shot|scan|scanned|snapshot|"
+    r"wechat|weixin|mmexport|wx_camera|qq|tim|camera|capture|clip|untitled|copy|new|"
+    r"微信图片|微信截图|屏幕截图|截屏|截图|扫描件|扫描|照片|图片|图像|相片|未命名|未标题|新建|副本|拷贝|"
+    r"扫描全能王|CamScanner|全能扫描王|编辑|修改|最终|final|edit|v\d+)", re.I)
+_TIME_RE = re.compile(r"(上半年|下半年|上学期|下学期|学期|季度|[春夏秋冬]季|星期[一二三四五六日天]|周[一二三四五六日]|"
+                      r"第?[一二三四五六七八九十\d]+(?:季度|周|月份|月|日|号|期)|今天|昨天|前天|本周|上周|本月|上月|"
+                      r"年度|年份|年|月份|月|日)")
+# 太笼统的文件夹名：看不出里面是什么
+GENERIC_DIRS = {
+    "desktop", "桌面", "downloads", "下载", "download", "pictures", "图片", "photos", "照片", "相册", "相片",
+    "dcim", "camera", "camera roll", "100apple", "images", "image", "img", "pics", "pic", "screenshots", "截图",
+    "屏幕截图", "documents", "文档", "我的文档", "my documents", "我的图片", "新建文件夹", "new folder",
+    "未命名文件夹", "untitled folder", "temp", "tmp", "临时", "其他", "其它", "杂项", "misc", "others", "备份",
+    "backup", "wechat files", "file", "files", "filestorage", "image", "msgattach", "attachments", "附件",
+    "接收文件", "received files", "qq", "tencent files", "微信", "wechat", "扫描", "扫描件", "scans", "scan",
+    "onedrive", "icloud drive", "dropbox", "users", "home", "资料", "文件", "数据", "data", "新建", "工作",
+}
+
+
+def _meaningful(text):
+    """去掉日期、编号、相机前缀等以后，还剩下像样的文字（2 个以上汉字，或 4 个以上字母）。"""
+    t = _AUTO_NAME_RE.sub(" ", text)
+    t = _TIME_RE.sub(" ", t)                  # “2025下半年”“五月”“第3周”只是时间，看不出内容
+    t = re.sub(r"[\d_\-—.,，。()（）\[\]【】{}#@&+=~·\s]+", " ", t)
+    cjk = re.findall(r"[\u4e00-\u9fff]", t)
+    latin = re.findall(r"[A-Za-z]{3,}", t)
+    return len(cjk) >= 2 or sum(len(w) for w in latin) >= 4
+
+
+def name_explains(path, roots=()):
+    """文件名或所在文件夹已经能说明这是什么 → 返回说明（用来代替 OCR 的文字）；看不出来返回 None。
+    例如“2024 秋季运动会/IMG_3307.jpg”→ 所在文件夹“2024 秋季运动会”；“张三身份证正面.jpg”→ 文件名本身。"""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    if _meaningful(stem):
+        return ""                              # 文件名已经能搜到，不用另外记
+    stop = {os.path.normcase(os.path.normpath(r)) for r in roots}
+    d = os.path.dirname(path)
+    for _ in range(2):                         # 往上看两层：所在文件夹、上一级文件夹
+        if not d or os.path.normcase(os.path.normpath(d)) in stop:
+            break
+        name = os.path.basename(d.rstrip("\\/"))
+        if not name:
+            break
+        if name.strip().lower() not in GENERIC_DIRS and _meaningful(name):
+            return "【所在文件夹】" + name
+        d = os.path.dirname(d)
+    return None
+
+
+def _skip_ocr(path, settings):
+    """按“OCR 策略”判断这个文件要不要跳过 OCR。返回 None = 要识别；字符串 = 跳过（作为可搜索的说明文字）。"""
+    if settings.get("ocr_mode", "smart") != "smart":
+        return None
+    return name_explains(path, settings.get("roots", ()))
 
 
 def read_image_file(path):
@@ -460,6 +588,9 @@ def _fitz():
     return fitz
 
 
+PAGE_SEP = "\u2029"     # PDF 每页之间放一个看不见的分页符：搜索结果据此显示“第 N 页”
+
+
 def _read_pdf(path, settings):
     fitz = _fitz()
     import numpy as np
@@ -469,19 +600,25 @@ def _read_pdf(path, settings):
         doc = fitz.open(path)
         n_pages = doc.page_count
     parts, confs, ocr_pages, text_pages = [], [], 0, 0
+    skip_label = _skip_ocr(path, settings)
+    skipped = 0
     try:
         for i in range(n_pages):
             with FITZ_LOCK:
                 page = doc[i]
                 t = page.get_text("text").strip()
+            if i:
+                parts.append(PAGE_SEP)            # 每页前面一个分页符（空白页也算一页，页码才对得上）
             if len(t) >= 20:
                 parts.append(t)
                 text_pages += 1
                 continue
             # 没有文字层的页面（扫描件）→ 本地 OCR
-            if not settings.get("ocr_enabled", True) or ocr_pages >= max_ocr_pages:
+            if not settings.get("ocr_enabled", True) or ocr_pages >= max_ocr_pages or skip_label is not None:
                 if t:
                     parts.append(t)
+                if skip_label is not None:
+                    skipped += 1
                 continue
             with FITZ_LOCK:
                 pix = page.get_pixmap(dpi=dpi)
@@ -498,7 +635,13 @@ def _read_pdf(path, settings):
         with FITZ_LOCK:
             doc.close()
     text = "\n".join(parts)
+    if not text.replace(PAGE_SEP, "").strip():
+        text = ""
     if ocr_pages == 0:
+        if skipped and not text_pages:          # 整份都是扫描页，名称已经说明了内容
+            return Result(((skip_label + "\n") if skip_label else "") + text, "name", note=SKIP_NOTE)
+        if skipped:
+            return Result(text, "text", note="%d 页扫描页未做 OCR（名称已说明内容）" % skipped)
         return Result(text, "text")
     conf = sum(confs) / len(confs) if confs else 0.0
     method = "mixed" if text_pages else "ocr"
@@ -560,6 +703,9 @@ def extract(path, settings):
     if ext in IMAGE_EXT:
         if not settings.get("ocr_enabled", True):
             return Result("", "name", note="未启用 OCR")
+        label = _skip_ocr(path, settings)
+        if label is not None:
+            return Result(label, "name", note=SKIP_NOTE)
         if os.path.getsize(path) < int(settings.get("min_image_bytes", 15_000)):
             return Result("", "name", note="图片太小，未识别")
         img = read_image_file(path)

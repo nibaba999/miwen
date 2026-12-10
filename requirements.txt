@@ -12,3 +12,6 @@ watchdog>=4.0
 pywebview>=5.0
 pywin32>=306; sys_platform == "win32"
 pystray>=0.19; sys_platform == "win32"
+# Mac：系统自带的文字识别（比内置 OCR 快约 7 倍、省 CPU）；拿不到时自动用内置 OCR
+pyobjc-framework-Vision>=10; sys_platform == "darwin"
+pyobjc-framework-Quartz>=10; sys_platform == "darwin"   # Mac：智能调速读取键盘鼠标空闲时间

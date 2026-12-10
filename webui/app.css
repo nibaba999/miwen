@@ -439,3 +439,39 @@ svg.i.red { color: var(--red); } svg.i.green { color: var(--green); }
 .cpu-opt small { color: var(--text-3, #888); font-size: 12px; line-height: 1.5; }
 .cpu-opt.on { border-color: var(--primary); background: var(--primary-soft, rgba(77,124,255,.08)); }
 @media (max-width: 720px) { .cpu-opts { grid-template-columns: 1fr; } }
+
+/* 索引进度明细 */
+.ix-chars { margin: 10px 0 6px; font-size: 13px; }
+.ix-chars b { font-size: 15px; color: var(--primary); }
+.ix-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 6px; }
+.ix-tile { border: 1px solid var(--line-2); border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; line-height: 1.3; }
+.ix-tile b { font-size: 15px; }
+.ix-tile span { font-size: 12px; }
+.ix-tile small { font-size: 11px; color: var(--text-3, #999); }
+.ix-tile.muted b { color: var(--text-2, #666); }
+
+/* 重复文件 */
+.dup-list { max-height: 460px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.dup-g { border: 1px solid var(--line-2); border-radius: 8px; padding: 6px 10px; }
+.dup-h { display: flex; gap: 10px; align-items: baseline; margin-bottom: 4px; }
+.dup-f { display: flex; gap: 8px; align-items: center; padding: 3px 0; min-width: 0; }
+.dup-f .nm { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dup-f .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag.page { margin-right: 6px; }
+
+/* 第一次使用的向导 */
+.guide { max-width: 760px; margin: 0 auto; padding: 24px 8px 40px; overflow: auto; }
+.guide h2 { margin: 0 0 4px; }
+.g-step { display: flex; gap: 14px; margin-top: 18px; }
+.g-n { flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--primary); color: #fff; display: grid; place-items: center; font-weight: 600; }
+.g-b { flex: 1; min-width: 0; }
+.g-b h3 { margin: 3px 0 8px; font-size: 15px; }
+.g-folders { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.g-f { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line-2); border-radius: 8px; padding: 8px 10px; cursor: pointer; }
+.g-f input { margin-top: 4px; }
+.g-tips { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
+.g-tips code { background: var(--bg-2, #f3f3f3); border-radius: 4px; padding: 1px 5px; }
+
+.radio-line { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; cursor: pointer; }
+.radio-line input { margin-top: 4px; }
+.radio-line small { display: block; color: var(--text-2, #666); font-size: 12px; line-height: 1.5; }

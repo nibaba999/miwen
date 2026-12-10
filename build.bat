@@ -6,7 +6,7 @@ if not exist .venv (
 )
 .venv\Scripts\python -m pip install -U pip -i https://pypi.tuna.tsinghua.edu.cn/simple
 .venv\Scripts\python -m pip install -r requirements.txt pyinstaller -i https://pypi.tuna.tsinghua.edu.cn/simple
-.venv\Scripts\pyinstaller --noconfirm --clean --windowed --name MiWen --collect-all rapidocr_onnxruntime --hidden-import win32com.client --hidden-import pythoncom --hidden-import anthropic --collect-submodules watchdog --collect-all webview --collect-all clr_loader --hidden-import clr --icon assets\icon.ico --add-data "webui;webui" --add-data "assets\icon.png;assets" --hidden-import pystray._win32 app.py
+.venv\Scripts\pyinstaller --noconfirm --clean --windowed --name MiWen --collect-all rapidocr_onnxruntime --hidden-import win32com.client --hidden-import pythoncom --hidden-import anthropic --collect-submodules watchdog --collect-all webview --collect-all clr_loader --hidden-import clr --icon assets\icon.ico --add-data "webui;webui" --add-data "pinyin_table.txt;." --add-data "assets\icon.png;assets" --hidden-import pystray._win32 app.py
 if errorlevel 1 (
   echo Build FAILED.
   pause

@@ -24,6 +24,10 @@
 - 关闭方法：设置 → 常规 → 关掉“自动检查新版本”。关掉后，只有你手动点“检查更新”时才会联网。
 - GitHub 的隐私政策：https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
 
+## 问题日志
+觅文在本机的数据文件夹里（`logs` 文件夹）记录程序自己的情况：启动、出错、每次建索引的统计。日志里可能有出错文件的路径，但没有文件内容和搜索内容，也**不会自动发送**给任何人。
+“设置 → 常规 → 导出问题报告”会把日志、电脑基本情况（系统版本、CPU 核心数）和设置打包成一个 zip 放到桌面；设置里的 API Key 等密钥会先替换成 `***`。发不发、发给谁，由你决定。
+
 ## AI 助手接入（默认关闭）
 打开“设置 → AI 助手”后，你电脑上的 AI 助手程序（例如 Claude Code）可以只读地查询觅文的索引。查询在本机进行，返回前同样会隐藏敏感号码，每次查询都有记录。AI 助手读到的内容会发给它自己所用的大模型，这一部分由该 AI 助手的隐私政策约束。
 
@@ -45,6 +49,8 @@ MiWen is a file search tool that runs on your own computer. It has no server, co
 
 1. **AI features (off by default).** Only after you add an AI provider in Settings → AI models, and only when you actively use an AI feature, MiWen sends the **text** of the relevant files to **the provider you chose**. It sends text only, never files or images. ID card numbers, phone numbers, bank card numbers, email addresses and landline numbers are masked before sending; names are not. The provider's own privacy policy applies to that text.
 2. **Update check (can be turned off).** At most once a day, MiWen asks GitHub (`api.github.com`) for the latest release version, and downloads the installer from GitHub only when you click "Download and install". No files, search terms or personal information are sent; as with any website, GitHub sees your IP address. Turn it off in Settings → General → "Check for new versions automatically"; MiWen then connects only when you click "Check for updates". [GitHub's privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
+
+**Problem log.** MiWen keeps a local log in the `logs` folder of its data folder: start-up, errors and a summary of each indexing run. It may contain paths of files that failed to read, but no file contents or searches, and it is never sent anywhere automatically. “Settings → General → Export problem report” zips the log, basic system info and your settings (with API keys replaced by `***`) onto your desktop; whether and to whom you send it is up to you.
 
 **AI assistant integration (off by default).** When enabled, AI assistant programs on your computer (such as Claude Code) can run read-only queries against the local index. Sensitive numbers are masked and every query is logged. What the assistant reads is sent to the model it uses, under that assistant's own privacy policy.
 

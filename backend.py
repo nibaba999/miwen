@@ -22,10 +22,13 @@ import extractors
 import output
 import providers
 import updater
+import diag
+import dupes
 import query as Q
 import quota
 import watcher as W
 from db import DB, snippet
+import indexer
 from indexer import Indexer, parse_exts
 
 IS_MAC = sys.platform == "darwin"
@@ -131,6 +134,7 @@ def thumbnail(path, kind, box=(640, 420)):
 class Backend:
     def __init__(self, data_dir=None):
         self.data_dir = data_dir or config.data_dir()
+        diag.setup(self.data_dir)
         self.settings = config.load()
         # 索引可以放在别的磁盘（设置 → 常规 → 索引存储）；那块盘没连上时暂用默认位置
         self.index_dir, self.index_warning = self.data_dir, ""
@@ -206,6 +210,7 @@ class Backend:
             "ai_ready": bool(provs), "models": {t: self.route_name(t) for t in ("analyze", "query", "rerank")},
             "basket": len(self.basket), "last_index": self.last_index, "usage_today": u,
             "platform": "mac" if IS_MAC else ("win" if IS_WIN else "other"),
+            "vision": extractors.vision_available(),
             "has_window": self.window is not None, "sep": os.sep,
             "desktop": os.path.join(os.path.expanduser("~"), "Desktop"), "start": self.start_page,
         }
@@ -564,6 +569,7 @@ class Backend:
                 if self.watcher is None and self.settings.get("realtime_watch", True):
                     self.start_watcher()
             except Exception as e:
+                diag.error("索引出错", e)
                 self._job_done("index", "索引出错：%s" % e, error=True)
             finally:
                 self.indexer = None
@@ -900,6 +906,79 @@ class Backend:
         threading.Thread(target=run, daemon=True, name="miwen-update-download").start()
         return {"ok": True}
 
+    # ================= 第一次使用的向导 =================
+    def guide_folders(self):
+        """推荐添加的常用文件夹（存在的才列出）。"""
+        home = os.path.expanduser("~")
+        cands = [("桌面", ["Desktop", "桌面"]), ("文档", ["Documents", "文档", "My Documents"]),
+                 ("下载", ["Downloads", "下载"])]
+        out = []
+        for label, subs in cands:
+            for sub in subs:
+                p = os.path.join(home, sub)
+                if os.path.isdir(p) and not any(os.path.samefile(p, x["path"]) for x in out):
+                    out.append({"path": p, "name": label})
+                    break
+        return out
+
+    def estimate_folder(self, path, max_secs=3.0):
+        """粗略估计一个文件夹建索引要多久：数一数文件（最多数 3 秒），按类型估算。"""
+        if not path or not os.path.isdir(path):
+            return {"error": "文件夹不存在"}
+        f = indexer.Filters(self.settings)
+        ix = indexer.Indexer(None, self.settings)
+        t0 = time.time()
+        files = ocr = text = 0
+        complete = True
+        for p, is_dir, st in ix._walk(path, f):
+            if time.time() - t0 > max_secs:
+                complete = False
+                break
+            if is_dir:
+                continue
+            files += 1
+            ext = os.path.splitext(p)[1].lower()
+            if ext in extractors.IMAGE_EXT or ext in extractors.PDF_EXT:
+                ocr += 1
+            elif f.read_content(p):
+                text += 1
+        vision = extractors.ocr_engine_name() == "vision" or (
+            self.settings.get("ocr_engine", "auto") != "builtin" and extractors.vision_available())
+        per_ocr = 0.25 if vision else 1.2          # 实测：“均衡”档每张图 / 每份扫描件的平均用时（秒）
+        secs = ocr * per_ocr + text * 0.05 + files * 0.002
+        return {"files": files, "ocr": ocr, "complete": complete, "secs": round(secs)}
+
+    # ================= 重复文件 =================
+    def find_duplicates(self):
+        """找内容完全一样的文件（先按大小分组，再比较内容）。只读取，不改动任何文件。"""
+        with self.lock:
+            rows = [(r[0], r[1], r[2]) for r in self.db.conn.execute(
+                "SELECT id, path, size FROM files WHERE kind!='文件夹' AND size>=?", (dupes.MIN_SIZE,))]
+        t0 = time.time()
+        groups = dupes.find(rows)
+        return {"groups": groups, "total_waste": sum(g["waste"] for g in groups),
+                "files": sum(g["count"] for g in groups), "secs": round(time.time() - t0, 1)}
+
+    # ================= 问题报告 =================
+    def export_report(self):
+        """把日志、电脑情况、去掉密钥的设置打包成 zip，放到桌面（没有桌面就放下载 / 数据文件夹）。"""
+        home = os.path.expanduser("~")
+        dest = next((d for d in (os.path.join(home, "Desktop"), os.path.join(home, "桌面"),
+                                 os.path.join(home, "Downloads")) if os.path.isdir(d)), self.data_dir)
+        try:
+            st = self.db.stats()
+        except Exception:
+            st = {}
+        extra = {"索引": st, "上次索引": (self.last_info or {}).get("stats"),
+                 "实时监控": self.watcher is not None}
+        path = diag.export_report(dest, self.settings, extra)
+        return {"ok": True, "path": path}
+
+    def open_logs(self):
+        d = os.path.join(self.data_dir, "logs")
+        os.makedirs(d, exist_ok=True)
+        return self.open_any(d)
+
     def update_open_page(self):
         """用浏览器打开觅文在 GitHub 上的下载页（地址固定，不接受外部传入）。"""
         import webbrowser
@@ -1081,7 +1160,7 @@ class Bridge:
         "basket_add", "basket_add_search", "basket_remove", "basket_clear", "basket_list",
         "export", "export_list", "open_any", "stop_job", "index_now", "activity_list", "job_info",
         "ai_extract", "export_extract", "suggest",
-        "update_info", "update_check", "update_download", "update_cancel", "update_open_page", "update_install",
+        "update_info", "update_check", "update_download", "update_cancel", "update_open_page", "export_report", "open_logs", "find_duplicates", "guide_folders", "estimate_folder", "update_install",
         "ai_plan", "ai_run", "review_list", "roots_info", "roots_set", "roots_add", "roots_remove",
         "pick_folder", "pick_save", "settings_get", "settings_save", "provider_new", "provider_test",
         "usage_summary", "index_storage", "index_compact", "index_move",
@@ -1097,4 +1176,5 @@ class Bridge:
         try:
             return getattr(self._b, name)(*(args or []))
         except Exception as e:  # 界面上显示错误，而不是静默失败
+            diag.error("界面调用 %s 出错" % name, e)
             return {"error": "%s：%s" % (type(e).__name__, e)}

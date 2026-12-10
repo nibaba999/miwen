@@ -146,7 +146,7 @@ def main():
     before = tree_hash(fx)
     srv, url = start_fake_server()
     P_DS = providers.new_provider("deepseek", uid="ds", api_key="test-key", base_url=url)
-    S = dict(config.DEFAULTS, roots=[fx], ai_providers=[P_DS])
+    S = dict(config.DEFAULTS, roots=[fx], ai_providers=[P_DS], ocr_mode="all")   # 这组测试专门测 OCR：全部识别
     ai.set_usage_path(os.path.join(tmp, "usage.db"))
     d = dbm.DB(os.path.join(tmp, "index.db"))
     names = lambda q, **kw: sorted(r["name"] for r in d.search(q, **kw)[0])  # noqa: E731
@@ -309,6 +309,8 @@ def main():
     agent_tests(tmp)
     background_tests(tmp)
     update_tests(tmp)
+    smart_ocr_tests(tmp)
+    feature_tests(tmp)
 
     section("5. 输出（复制文件 + Excel 清单 + 压缩包）")
     rows_all = d.get_many(d.all_ids("ext:jpg;png;pdf"))
@@ -499,6 +501,156 @@ def multi_model_tests(tmp, url, P_DS):
     bp = {r["provider"]: r for r in u.by_provider("month")}
     check("按模型汇总本月用量", "q1" in bp and bp["q1"]["n"] == 2 and "cl" in bp, list(bp))
     ai.set_usage_path(os.path.join(tmp, "usage.db"))
+
+
+def smart_ocr_tests(tmp):
+    section("4i. 省 OCR：名称已经说明内容的图片 / 扫描件不识别；进度明细；问题报告")
+    ne = extractors.name_explains
+    check("所在文件夹说明了内容 → 用文件夹名代替 OCR",
+          ne("/r/2024秋季运动会/IMG_3307.jpg", ["/r"]) == "【所在文件夹】2024秋季运动会"
+          and ne("/r/合同扫描/2025办公室租赁/scan_0001.pdf", ["/r"]) == "【所在文件夹】2025办公室租赁")
+    check("文件名本身就说明了内容 → 不用 OCR", ne("/r/张三身份证正面.jpg", ["/r"]) == "")
+    check("相机、微信、截图自动起的名字 + 笼统的文件夹 → 照常 OCR",
+          all(ne(x, ["/r"]) is None for x in [
+              "/r/Pictures/IMG_3307.jpg", "/r/微信图片_20240510123456.jpg", "/r/Screenshot 2024-05-10 at 10.22.31.png",
+              "/r/桌面/新建文件夹/扫描件001.pdf", "/r/DCIM/100APPLE/IMG_0001.HEIC.jpg", "/r/屏幕截图 2024-05-10 102231.png",
+              "/r/WeChat Files/wxid_x/FileStorage/Image/2024-05/abc.jpg"]))
+    check("只有日期的文件夹（2025下半年、五月、第3周）看不出内容 → 照常 OCR",
+          all(ne(x, ["/r"]) is None for x in ["/r/2025下半年/扫描0032.pdf", "/r/五月/IMG_1.jpg", "/r/2023年度/第3周/a.jpg"]))
+    check("不越过索引的根文件夹去找名字", ne("/r/IMG_1.jpg", ["/r"]) is None
+          and ne("/工作资料/IMG_1.jpg", ["/工作资料"]) is None)
+
+    fx = os.path.join(tmp, "省OCR")
+    src = os.path.join(tmp, "资料", "杂项", "IMG_0001.jpg")
+    os.makedirs(os.path.join(fx, "2024秋季运动会"))
+    os.makedirs(os.path.join(fx, "Pictures"))
+    shutil.copy(src, os.path.join(fx, "2024秋季运动会", "IMG_3307.jpg"))
+    shutil.copy(src, os.path.join(fx, "Pictures", "IMG_0002.jpg"))
+    shutil.copy(src, os.path.join(fx, "王芳职称证书.jpg"))
+    pdf = None
+    for root_, _d, files in os.walk(os.path.join(tmp, "资料")):
+        if "扫描0032.pdf" in files:
+            pdf = os.path.join(root_, "扫描0032.pdf")
+    os.makedirs(os.path.join(fx, "年终考核材料"))
+    shutil.copy(pdf, os.path.join(fx, "年终考核材料", "scan001.pdf"))
+    with open(os.path.join(fx, "说明.txt"), "w", encoding="utf-8") as fh:
+        fh.write("一二三四五六七八九十")
+    S = dict(config.DEFAULTS, roots=[fx], ocr_engine="builtin")
+    dd = dbm.DB(os.path.join(tmp, "smart.db"))
+    ix = indexer.Indexer(dd, S)
+    st = ix.run()
+    rows = {r["name"]: r for r in dd.conn.execute("SELECT * FROM files")}
+    a, b, c, pd = rows["IMG_3307.jpg"], rows["IMG_0002.jpg"], rows["王芳职称证书.jpg"], rows["scan001.pdf"]
+    check("默认“智能”：文件夹已说明内容的照片不做 OCR，按文件夹名能搜到",
+          a["method"] == "name" and extractors.SKIP_NOTE in a["note"]
+          and [r["name"] for r in dd.search("秋季运动会 ext:jpg")[0]] == ["IMG_3307.jpg"], dict(a))
+    check("名字看不出内容的照片照常 OCR", b["method"] == "ocr" and "王芳" in (b["content"] or ""))
+    check("文件名已说明内容的照片不做 OCR", c["method"] == "name" and not c["content"])
+    check("整份是扫描页的 PDF，文件夹已说明内容 → 不做 OCR", pd["method"] == "name" and extractors.SKIP_NOTE in pd["note"])
+    check("进度明细：OCR 了几个、跳过几个、读出文字几个、读出多少字",
+          st["ocr"] == 1 and st["ocr_skipped"] == 3 and st["text"] == 1 and st["chars"] >= 10, st)
+    # 改成“全部识别”→ 以前跳过的自动补上 OCR
+    st2 = indexer.Indexer(dd, dict(S, ocr_mode="all")).run()
+    a2 = dd.conn.execute("SELECT * FROM files WHERE name='IMG_3307.jpg'").fetchone()
+    check("改成“全部识别”后，以前跳过的自动补做 OCR", a2["method"] == "ocr" and "王芳" in (a2["content"] or "")
+          and st2["ocr"] == 3 and st2["unchanged"] >= 1, st2)   # 只补跳过的 3 个，其他不动
+    check("“智能”是默认，可以改", config.DEFAULTS["ocr_mode"] == "smart")
+    dd.close()
+
+    if extractors.vision_available():
+        img = extractors.read_image_file(src)
+        extractors.OCR_ENGINE = "auto"
+        t, conf = extractors.ocr_array(img)
+        extractors.OCR_ENGINE = "builtin"
+        tb, _ = extractors.ocr_array(img)
+        check("Mac 上默认用系统自带的文字识别（结果和内置 OCR 一致）", "王芳" in t and "王芳" in tb and conf > 0.5, t[:40])
+        extractors.OCR_ENGINE = "auto"
+
+    import diag
+    red = diag.redact({"deepseek_api_key": "sk-123", "ai_providers": [{"name": "x", "api_key": "abc", "model": "m"}],
+                       "roots": ["/a"], "token": ""})
+    check("问题报告：设置里的密钥换成 ***", red["deepseek_api_key"] == "***" and red["ai_providers"][0]["api_key"] == "***"
+          and red["ai_providers"][0]["model"] == "m" and red["roots"] == ["/a"])
+    ddir = os.path.join(tmp, "diagdata")
+    os.makedirs(ddir)
+    diag._log_dir = None
+    diag.setup(ddir)
+    diag.error("测试错误", ValueError("坏了"))
+    zp = diag.export_report(tmp, {"deepseek_api_key": "sk-secret-999", "roots": [fx]}, {"索引": {"n": 1}})
+    with zipfile.ZipFile(zp) as z:
+        names = z.namelist()
+        blob = b"".join(z.read(n) for n in names)
+    check("问题报告：有日志、电脑情况、设置，不含密钥", any(n.startswith("日志/") for n in names)
+          and "电脑和程序情况.json" in names and b"sk-secret-999" not in blob and "坏了".encode() in blob, names)
+    for h in list(diag.log.handlers):
+        diag.log.removeHandler(h)
+        h.close()
+    diag._log_dir = None
+
+
+def feature_tests(tmp):
+    section("4j. 拼音搜索、PDF 页码、重复文件")
+    import pinyin
+    import dupes
+    check("文件名转拼音：全拼 + 首字母", pinyin.of_name("合同章.docx") == "hetongzhang htz"
+          and pinyin.of_name("report.pdf") == "")
+    check("多音字按词读（重庆、银行、会计、校长）",
+          pinyin.of_name("重庆出差.jpg").startswith("chongqingchuchai") and pinyin.of_name("银行流水.pdf").startswith("yinhang")
+          and pinyin.of_name("会计凭证.pdf").startswith("kuaiji") and pinyin.of_name("校长.doc").startswith("xiaozhang"))
+    fx = os.path.join(tmp, "新功能")
+    os.makedirs(os.path.join(fx, "备份"))
+    for n, t in [("合同章.txt", "甲"), ("采购合同.txt", "乙"), ("学生名单.txt", "丙"), ("report.txt", "丁")]:
+        with open(os.path.join(fx, n), "w", encoding="utf-8") as fh:
+            fh.write(t)
+    fitz = extractors._fitz()
+    doc = fitz.open()
+    for i, words in enumerate(["first page words here hello world", "second page words here hello world",
+                               "third page has zebrapattern words"]):
+        pg = doc.new_page()
+        pg.insert_text((72, 72), words)
+    doc.insert_page(1)                                     # 第 2 页是空白页：页码也要对得上
+    doc.save(os.path.join(fx, "多页.pdf"))
+    doc.close()
+    big = os.urandom(300000)
+    for rel in ("年度报告.pdf.bak", os.path.join("备份", "年度报告副本.bak"), os.path.join("备份", "再一份.bak")):
+        with open(os.path.join(fx, rel), "wb") as fh:
+            fh.write(big)
+    with open(os.path.join(fx, "不一样.bak"), "wb") as fh:          # 大小一样、开头一样、结尾不同
+        fh.write(big[:-10] + b"0123456789")
+    small = b"x" * 5000
+    for n in ("小1.dat", "小2.dat"):
+        with open(os.path.join(fx, n), "wb") as fh:
+            fh.write(small)
+    dd = dbm.DB(os.path.join(tmp, "feature.db"))
+    indexer.Indexer(dd, dict(config.DEFAULTS, roots=[fx])).run()
+    names = lambda q: sorted(r["name"] for r in dd.search(q)[0])  # noqa: E731
+    check("拼音首字母搜索：htz → 合同章", names("htz") == ["合同章.txt"], names("htz"))
+    check("拼音全拼搜索：hetong → 两个合同", names("hetong") == ["合同章.txt", "采购合同.txt"])
+    check("拼音搜索：xsmd → 学生名单", names("xsmd") == ["学生名单.txt"])
+    check("英文名照常搜索，不受拼音影响", names("report") == ["report.txt"])
+    rows = dd.search("zebrapattern")[0]
+    check("PDF 命中显示第几页（空白页也算）", rows and rows[0]["snip"].startswith("〔第4页〕")
+          and "first page" not in rows[0]["snip"], rows and rows[0]["snip"])
+    r2 = dd.search("hello")[0]
+    check("PDF 第 1 页命中显示第 1 页", r2 and r2[0]["snip"].startswith("〔第1页〕"), r2 and r2[0]["snip"])
+    allrows = [(r[0], r[1], r[2]) for r in dd.conn.execute("SELECT id, path, size FROM files WHERE kind!='文件夹'")]
+    g = dupes.find(allrows)
+    bigg = [x for x in g if x["size"] == 300000]
+    check("找到内容完全一样的大文件（3 份），内容不同的不算", len(bigg) == 1 and bigg[0]["count"] == 3
+          and bigg[0]["waste"] == 600000 and not any("不一样" in f["name"] for f in bigg[0]["files"]), g)
+    check("小文件重复也能找到；按能省出的空间排序", any(x["size"] == 5000 and x["count"] == 2 for x in g)
+          and g[0]["size"] == 300000)
+    before = {f: os.path.getsize(os.path.join(fx, f)) for f in os.listdir(fx) if os.path.isfile(os.path.join(fx, f))}
+    check("查找重复文件不改动任何文件", all(os.path.getsize(os.path.join(fx, f)) == n for f, n in before.items()))
+    dd.close()
+    dd = dbm.DB(os.path.join(tmp, "feature.db"))
+    dd.conn.execute("DELETE FROM meta WHERE k='pinyin'")
+    dd.conn.execute("DELETE FROM name_py")
+    dd.commit()
+    dd.close()
+    dd = dbm.DB(os.path.join(tmp, "feature.db"))
+    check("旧索引打开时自动补上拼音", [r["name"] for r in dd.search("htz")[0]] == ["合同章.txt"])
+    dd.close()
 
 
 def update_tests(tmp):
@@ -1063,29 +1215,94 @@ def content_tests(tmp):
     cpus = os.cpu_count() or 4
     plans = {lv: indexer.cpu_plan({"cpu_level": lv}) for lv in ("light", "balanced", "fast")}
     used = {lv: w * t for lv, (w, t, _) in plans.items()}
-    check("CPU 占用“省力”：只用 1 个核心，还会歇一歇", used["light"] == 1 and plans["light"][2] > 0)
-    check("CPU 占用“均衡”：最多用约四分之一的核心", 1 <= used["balanced"] <= max(1, cpus // 4) and plans["balanced"][2] > 0)
-    check("CPU 占用“全速”：至少留 1 个核心给别的程序", used["fast"] <= max(1, cpus - 1))
+    check("CPU 占用“省力”：只开 1 个线程，平均最多约 8% 的 CPU", used["light"] == 1
+          and abs(plans["light"][2] - max(0.25, cpus * 0.08)) < 1e-9)
+    check("CPU 占用“均衡”：最多四分之一的核心，平均最多约 20%", 1 <= used["balanced"] <= max(1, cpus // 4)
+          and abs(plans["balanced"][2] - max(0.25, cpus * 0.2)) < 1e-9)
+    check("CPU 占用“全速”：至少留 1 个核心给别的程序，不限速", used["fast"] <= max(1, cpus - 1) and plans["fast"][2] is None)
     check("任何档位都不会把所有核心占满（以前会）", all(u < cpus for u in used.values()) or cpus == 1)
-    check("默认是“均衡”", config.DEFAULTS["cpu_level"] == "balanced"
-          and indexer.cpu_plan({}) == plans["balanced"])
+    check("默认是“均衡”，并且开着智能调速", config.DEFAULTS["cpu_level"] == "balanced"
+          and indexer.cpu_plan({}) == plans["balanced"] and config.DEFAULTS["smart_speed"] is True)
     check("OCR 线程数默认有上限（以前不设上限，会用满所有核心）",
           extractors.OCR_THREADS == 0 and max(1, min(2, cpus // 2)) <= 2)
-    pri = []
-    if hasattr(os, "getpriority"):
-        before = os.getpriority(os.PRIO_PROCESS, 0)
-        indexer.set_low_priority(True)
-        pri = [before, os.getpriority(os.PRIO_PROCESS, 0)]
-    check("建索引时调低觅文的优先级", not pri or pri[1] >= max(pri[0], 10), pri)
-    t0 = time.time()
+
+    # CPU 限速器：不管干什么活，整个进程平均只用这么多核心
+    def burn(secs):
+        c = time.process_time()
+        while time.process_time() - c < secs:
+            sum(i * i for i in range(2000))
+    gov = indexer.CpuGovernor(lambda: 0.5)
+    t0, c0 = time.monotonic(), time.process_time()
+    for _ in range(8):
+        gov.wait()
+        burn(0.1)
+    gov.wait()
+    wall, used_cpu = time.monotonic() - t0, time.process_time() - c0
+    check("CPU 限速器：平均占用不超过设定（0.5 个核心）", used_cpu / wall <= 0.65 and gov.waited > 0,
+          (round(used_cpu, 2), round(wall, 2), round(gov.waited, 2)))
+    free = indexer.CpuGovernor(lambda: None)
+    t0 = time.monotonic()
+    burn(0.2)
+    free.wait()
+    check("“全速”不限速，不会白等", time.monotonic() - t0 < 0.4 and free.waited == 0)
+    stop = threading.Event()
+    g2 = indexer.CpuGovernor(lambda: 0.05, stop)
+    burn(0.3)
+    threading.Timer(0.2, stop.set).start()
+    t0 = time.monotonic()
+    g2.wait()
+    check("点“停止”时不用等限速结束", time.monotonic() - t0 < 0.8)
+
+    # 智能调速：你在用电脑 / 用电池时自动放慢
+    sp = indexer.SmartSpeed()
+    real = (indexer.idle_seconds, indexer.on_battery)
+    try:
+        indexer.idle_seconds, indexer.on_battery = (lambda: 5.0), (lambda: False)
+        busy = sp.current_level({"cpu_level": "fast"})
+        sp._cache = (0.0, None)
+        indexer.idle_seconds = lambda: 9999.0
+        idle = sp.current_level({"cpu_level": "fast"})
+        sp._cache = (0.0, None)
+        indexer.on_battery = lambda: True
+        batt = sp.current_level({"cpu_level": "balanced"})
+        sp._cache = (0.0, None)
+        off = sp.current_level({"cpu_level": "balanced", "smart_speed": False})
+    finally:
+        indexer.idle_seconds, indexer.on_battery = real
+    check("智能调速：正在用电脑 → 临时按“省力”；离开 → 恢复", busy == "light" and idle is None)
+    check("智能调速：笔记本用电池 → 按“省力”；可以关掉", batt == "light" and off is None)
+    try:
+        x = indexer.idle_seconds()
+        check("能读到距离上次操作键盘鼠标的时间", isinstance(x, float) and x >= 0, x)
+    except Exception as e:
+        check("能读到距离上次操作键盘鼠标的时间", False, e)
+
+    # 建索引的线程设为后台（只影响建索引的线程，界面照常）
+    out = {}
+
+    def bg():
+        indexer.set_low_priority(True, "light")
+        if sys.platform == "darwin":
+            import ctypes
+            out["qos"] = ctypes.CDLL("/usr/lib/libSystem.B.dylib").qos_class_self()
+    th = threading.Thread(target=bg)
+    th.start()
+    th.join()
+    if sys.platform == "darwin":
+        import ctypes
+        other = {}
+        th2 = threading.Thread(target=lambda: other.setdefault("qos", ctypes.CDLL("/usr/lib/libSystem.B.dylib").qos_class_self()))
+        th2.start()
+        th2.join()
+        check("建索引的线程优先级调低（Mac：实用工具等级，让着你正在用的程序），别的线程不受影响",
+              out.get("qos") == 0x11 and other.get("qos") != 0x11, (out, other))
     ix = indexer.Indexer(None, {})
-    ix._extract = lambda p_, st_, f_: (time.sleep(0.2), "ok")[1]
-    r = ix._extract_paced("x", None, None, 1.0)
-    check("“省力”档位：读完一个文件会歇一会儿", r == "ok" and time.time() - t0 >= 0.38)
-    ix._stop.set()
+    ix.gov = indexer.CpuGovernor(lambda: 0.05)
+    burn(0.2)
+    ix._extract = lambda p_, st_, f_: "ok"
     t0 = time.time()
-    ix._extract_paced("x", None, None, 1.0)
-    check("点“停止”时不用等歇完", time.time() - t0 < 0.35)
+    r = ix._extract_paced("x", None, None)
+    check("读文件前先看 CPU 是否超额，超了就等一等", r == "ok" and time.time() - t0 >= 0.3)
 
 
 def filter_watch_tests(tmp):
@@ -1117,7 +1334,7 @@ def filter_watch_tests(tmp):
         os.symlink(os.path.join(fx2, "普通"), os.path.join(fx2, "快捷方式"))
     except OSError:
         pass
-    S = dict(config.DEFAULTS, roots=[fx2], no_ocr_dirs=["活动照片"], name_only_exts=".js;.log;.py")
+    S = dict(config.DEFAULTS, roots=[fx2], no_ocr_dirs=["活动照片"], name_only_exts=".js;.log;.py", ocr_mode="all")
     d2 = dbm.DB(os.path.join(tmp, "filter.db"))
     st = indexer.Indexer(d2, S, extra_skip=[os.path.join(fx2, "data")]).run()
     rows = {r["path"][len(fx2) + 1:]: r for r in d2.conn.execute("SELECT * FROM files")}
@@ -1160,6 +1377,12 @@ def filter_watch_tests(tmp):
     w("普通/新文件.txt", "实时内容辛")
     st = ix.process_paths([os.path.join(fx2, "普通", "新文件.txt")])
     check("新建文件 → 立即可搜到", names("实时内容辛") == ["新文件.txt"] and st["new"] == 1, st)
+    time.sleep(0.05)
+    w("普通/新文件.txt", "实时内容戌")            # 1 秒内再保存一次，大小不变（以前会被当成“没变化”漏掉）
+    st = ix.process_paths([os.path.join(fx2, "普通", "新文件.txt")])
+    check("1 秒内再次保存、大小不变的修改也能更新", names("实时内容戌") == ["新文件.txt"] and st["updated"] == 1, st)
+    w("普通/新文件.txt", "实时内容辛")
+    ix.process_paths([os.path.join(fx2, "普通", "新文件.txt")])
     os.rename(os.path.join(fx2, "普通", "新文件.txt"), os.path.join(fx2, "普通", "改名后.txt"))
     st = ix.process_paths([os.path.join(fx2, "普通", "新文件.txt"), os.path.join(fx2, "普通", "改名后.txt")])
     check("改名 → 旧名移除、新名可搜到", names("实时内容辛") == ["改名后.txt"] and st["removed"] == 1, st)
@@ -1224,7 +1447,7 @@ def gui_tests(tmp, fx, url):
     data = os.path.join(tmp, "gui_data")
     os.makedirs(data, exist_ok=True)
     config.data_dir = lambda: data
-    config.save(dict(config.DEFAULTS, roots=[fx], auto_update_minutes=0, realtime_watch=True,
+    config.save(dict(config.DEFAULTS, roots=[fx], auto_update_minutes=0, realtime_watch=True, ocr_mode="all",
                      ai_providers=[providers.new_provider("deepseek", uid="ds", api_key="test-key", base_url=url)]))
     opened = []
     backend.open_path = lambda p: opened.append(("open", p))

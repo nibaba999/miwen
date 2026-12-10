@@ -14,6 +14,7 @@ import time
 import zlib
 
 import query as Q
+import pinyin
 
 SCHEMA_VERSION = "3"
 
@@ -87,13 +88,29 @@ def unzip_text(v):
 sqlite3.register_converter("ZTEXT", unzip_text)
 
 
+PAGE_SEP = "\u2029"     # 和 extractors.PAGE_SEP 一致：PDF 的分页符
+
+
+def _cut(text, k):
+    """命中位置前后取一段；PDF 加上“第 N 页”。"""
+    a = max(k - 30, 0)
+    s = text[a:a + 110]
+    if PAGE_SEP in text[:k + 1] or PAGE_SEP in s:
+        page = text.count(PAGE_SEP, 0, k) + 1
+        # 摘要只取命中那一页的部分
+        lo = text.rfind(PAGE_SEP, 0, k) + 1
+        hi = text.find(PAGE_SEP, k)
+        s = text[max(a, lo):min(a + 110, hi if hi >= 0 else len(text))]
+        return "〔第%d页〕%s" % (page, s)
+    return s
+
+
 def _find_snip(s, terms):
     low = s.lower()
     for t in terms:
         i = low.find(t)
         if i >= 0:
-            a = max(i - 30, 0)
-            return s[a:a + 110]
+            return _cut(s, i)
     return None
 
 
@@ -121,8 +138,7 @@ def _snip(v, *terms):
             if k >= 0:
                 if k + 110 > len(text) and i + step < len(v):
                     text += dec.decode(dz.decompress(v[i + step:i + 2 * step]))
-                a = max(k - 30, 0)
-                return text[a:a + 110]
+                return _cut(text, k)
         return _find_snip(text, terms[1:]) if len(terms) > 1 else None
     except Exception:
         return _find_snip(unzip_text(v) or "", terms)
@@ -155,10 +171,33 @@ class DB:
         self.conn.executescript(SCHEMA)
         self._create_fts()
         self.conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('schema', ?)", (SCHEMA_VERSION,))
+        self._init_pinyin()
         self.conn.commit()
         if old == "2":
             self.rebuild_fts()
             self.conn.execute("VACUUM")          # 把省下的空间还给磁盘
+
+    def _init_pinyin(self):
+        """文件名的拼音（全拼 + 首字母），给拼音搜索用。旧索引第一次打开时补上（几万个文件约 1 秒）。"""
+        c = self.conn
+        c.execute("CREATE TABLE IF NOT EXISTS name_py (id INTEGER PRIMARY KEY, py TEXT NOT NULL)")
+        r = c.execute("SELECT v FROM meta WHERE k='pinyin'").fetchone()
+        if r and r[0] == "1":
+            return
+        c.execute("DELETE FROM name_py")
+        rows = []
+        for fid, name in c.execute("SELECT id, name FROM files"):
+            py = pinyin.of_name(name or "")
+            if py:
+                rows.append((fid, py))
+        c.executemany("INSERT INTO name_py(id, py) VALUES (?,?)", rows)
+        c.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('pinyin', '1')")
+
+    def _set_pinyin(self, fid, name):
+        self.conn.execute("DELETE FROM name_py WHERE id=?", (fid,))
+        py = pinyin.of_name(name or "") if name is not None else ""
+        if py:
+            self.conn.execute("INSERT INTO name_py(id, py) VALUES (?,?)", (fid, py))
 
     def _create_fts(self):
         self.has_fts = True
@@ -249,8 +288,11 @@ class DB:
 
     def _sync_fts(self, fid):
         if not self.has_fts:
+            r = self.conn.execute("SELECT name FROM files WHERE id=?", (fid,)).fetchone()
+            self._set_pinyin(fid, r[0] if r else None)
             return
         row = self.conn.execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone()
+        self._set_pinyin(fid, row["name"] if row is not None else None)
         self.conn.execute("DELETE FROM files_fts WHERE rowid=?", (fid,))
         self.conn.execute("DELETE FROM files_cjk WHERE rowid=?", (fid,))
         if row is not None:
@@ -330,6 +372,7 @@ class DB:
     def remove_ids(self, ids):
         for fid in ids:
             self.conn.execute("DELETE FROM files WHERE id=?", (fid,))
+            self.conn.execute("DELETE FROM name_py WHERE id=?", (fid,))
             if self.has_fts:
                 self.conn.execute("DELETE FROM files_fts WHERE rowid=?", (fid,))
                 self.conn.execute("DELETE FROM files_cjk WHERE rowid=?", (fid,))
@@ -380,7 +423,14 @@ class DB:
         return (parts[0] if len(parts) == 1 else "(" + " OR ".join(parts) + ")"), params
 
     def _name_clause(self, v):
-        """文件名、别名、备注、AI 结果：任意片段。"""
+        """文件名、别名、备注、AI 结果：任意片段；输入像拼音时，也找文件名拼音（hetong、htz → 合同章）。"""
+        c, p = self._name_clause_plain(v)
+        if pinyin.looks_like_pinyin(v):
+            c = "(%s OR f.id IN (SELECT id FROM name_py WHERE py LIKE ?))" % c
+            p = list(p) + ["%" + v.lower() + "%"]
+        return c, p
+
+    def _name_clause_plain(self, v):
         if self.has_fts and len(v) >= 3:
             return ("f.id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?)",
                     ['"%s"' % v.replace('"', '""')])

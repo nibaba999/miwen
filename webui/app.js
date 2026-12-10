@@ -196,7 +196,10 @@ class ListView {
     if (r.type && r.type !== r.kind) t2.push(`<span class="tag ai">${esc(r.type)}</span>`);
     if (r.people) t2.push(`<span class="tag blue">${esc(r.people)}</span>`);
     if (r.reason) t2.push(`<span class="reason">✦ ${esc(r.reason)}</span>`);
-    else if (r.snip) t2.push(`<span class="snip">${hl(r.snip, this.terms)}</span>`);
+    else if (r.snip) {
+      const m = /^〔第(\d+)页〕/.exec(r.snip);
+      t2.push(`${m ? `<span class="tag page">第 ${m[1]} 页</span>` : ""}<span class="snip">${hl(m ? r.snip.slice(m[0].length) : r.snip, this.terms)}</span>`);
+    }
     else t2.push(`<span class="folder" title="${esc(r.folder)}">‎${esc(r.folder)}</span>`);
     const pill = r.status_cls && r.status_cls !== "text" ? `<span class="pill ${r.status_cls}">${esc(r.status)}</span>` : "";
     const removeBtn = this.o.removable ? `<button class="btn sm" data-a="remove" title="移出材料篮">${icon("x", "s")}</button>` : "";
@@ -490,13 +493,7 @@ async function doSearch(keepSel = false) {
 
 async function renderHome(body) {
   const st = S.st;
-  if (st.first_run) {
-    body.innerHTML = `<div class="empty" style="flex:1"><div class="ill">${icon("folder")}</div><h3>欢迎使用觅文</h3>
-      <p>先告诉我要检索哪些文件夹，比如“文稿”“桌面”、工作资料盘、项目文件夹。<br>觅文只读取文件内容建立索引，<b>不会移动、改名或修改任何文件</b>。</p>
-      <button class="btn primary lg" id="home-add">${icon("plus", "s")}添加文件夹</button></div>`;
-    $("#home-add").onclick = addRoot;
-    return;
-  }
+  if (st.first_run) return renderGuide(body);
   const s = st.stats || {};
   body.innerHTML = `<div class="home">
     <div class="stats">
@@ -737,11 +734,15 @@ async function pageOrganize() {
           <span class="spacer"></span><span class="muted small">今天已用：${fmtNum(st.usage_today.calls)} 次 · ${fmtNum(st.usage_today.tokens)} token · 约 ${(st.usage_today.cost || 0).toFixed(2)} 元</span>
           <button class="btn ghost sm" onclick="go('settings',{tab:'limit'})">用量与限额</button></div>
           <div class="hint">只发送识别出的文字（每个文件最多 ${esc(S.cfg ? S.cfg.ai_max_chars : 3000)} 字，身份证号、手机号等先隐藏），原始文件和图片不会上传，也不会被修改。</div></div></div>
+      <div class="card"><div class="card-h"><h3>重复文件</h3><span class="sub">内容完全一样的文件（不只是名字一样）</span>
+        <div class="r"><button class="btn sm" id="og-dup">${icon("search", "s")}查找重复文件</button></div></div>
+        <div class="card-b" id="og-dup-body"><div class="muted small">比较已索引文件的内容，找出完全相同的副本，看看哪些可以清理。觅文只列出来，<b>不会删除或移动任何文件</b>，要不要清理由你决定。</div></div></div>
       <div class="card"><div class="card-h"><h3>需复核的文件</h3><span class="sub">图片或扫描件识别把握不大、没识别出字，或你手动标记的</span></div>
         <div class="card-b" style="padding:6px 0 0"><div id="og-list" style="height:440px;display:flex;flex-direction:column"></div></div></div>
     </div></div>`;
   $("#og-err").onclick = () => go("index");
   $("#og-rev").onclick = () => aiOrganize("review");
+  $("#og-dup").onclick = findDupes;
   $("#og-all").onclick = () => aiOrganize("all");
   const v = (S.views.organize = new ListView($("#og-list"), {
     empty: () => `<div class="empty"><div class="ill" style="background:var(--green-weak);color:var(--green)">${icon("check")}</div><h3>没有需要复核的文件</h3><p>识别都很顺利。</p></div>`,
@@ -750,6 +751,24 @@ async function pageOrganize() {
   $("#og-list").style.height = r.total ? Math.min(520, Math.max(380, 90 + r.total * 60)) + "px" : "240px";
   v.setHead(r.total ? `共 <b>${r.total}</b> 个。点选文件可在右侧查看识别出的文字，并设置别名、取消复核标记。` : "");
   v.setRows(r.rows);
+}
+
+async function findDupes() {
+  const box = $("#og-dup-body"), btn = $("#og-dup");
+  btn.disabled = true;
+  box.innerHTML = `<div class="row"><span class="spin s"></span><span class="muted small">正在比较文件内容…（文件多时要一两分钟）</span></div>`;
+  const r = await api("find_duplicates");
+  btn.disabled = false;
+  if (r.error) { box.innerHTML = `<div class="red small">${esc(r.error)}</div>`; return; }
+  if (!r.groups.length) { box.innerHTML = `<div class="muted small">${icon("check", "s green")} 没有找到内容重复的文件（用时 ${r.secs} 秒）。</div>`; return; }
+  box.innerHTML = `<div class="small" style="margin-bottom:8px">找到 <b>${fmtNum(r.groups.length)}</b> 组、共 ${fmtNum(r.files)} 个文件内容重复，每组只留一份的话可以省出 <b>${fmtMB(r.total_waste)}</b>。觅文不会改动任何文件。</div>
+    <div class="dup-list">${r.groups.map((g) => `<div class="dup-g"><div class="dup-h"><b>${g.count} 份</b><span class="muted small">每份 ${fmtMB(g.size)} · 可省 ${fmtMB(g.waste)}</span></div>
+      ${g.files.map((f) => `<div class="dup-f" title="${esc(f.path)}"><span class="nm">${esc(f.name)}</span><span class="muted small path">${esc(f.path)}</span>
+        <button class="btn sm ghost" data-reveal="${f.id}">打开所在位置</button></div>`).join("")}</div>`).join("")}</div>`;
+  $$("[data-reveal]", box).forEach((b) => (b.onclick = async () => {
+    const x = await api("open", b.dataset.reveal, "reveal");
+    if (x.error) toast(x.error, "err");
+  }));
 }
 
 async function renderFeed() {
@@ -784,6 +803,70 @@ async function aiOrganize(what, ids) {
 }
 
 // ================= 索引文件夹 =================
+// ---------- 第一次使用：三步向导 ----------
+async function renderGuide(body) {
+  const G = (S.guide = S.guide || { picked: [], est: {} });
+  const sug = await api("guide_folders");
+  if (!G.inited) { G.picked = sug.map((x) => x.path); G.inited = true; }
+  const all = [...sug, ...G.picked.filter((p) => !sug.some((x) => x.path === p)).map((p) => ({ path: p, name: p.split(/[\\/]/).pop() }))];
+  const lvl = S.cfg.cpu_level || "balanced";
+  const estTxt = (p) => {
+    const e = G.est[p];
+    if (!e) return `<span class="muted small">正在估算…</span>`;
+    if (e.error) return `<span class="red small">${esc(e.error)}</span>`;
+    return `<span class="muted small">${e.complete ? "" : "超过 "}${fmtNum(e.files)} 个文件，其中图片 / PDF ${fmtNum(e.ocr)} 个 · 首次建索引约 ${fmtDur(Math.max(60, e.secs))}${e.complete ? "" : "以上"}</span>`;
+  };
+  const total = G.picked.reduce((a, p) => a + ((G.est[p] && G.est[p].secs) || 0), 0);
+  body.innerHTML = `<div class="guide">
+    <h2>欢迎使用觅文</h2>
+    <p class="muted">三步就能用。觅文只读取文件建立索引，<b>不会移动、改名或修改任何文件</b>，文件内容也不会上传。</p>
+    <div class="g-step"><div class="g-n">1</div><div class="g-b"><h3>选要检索的文件夹</h3>
+      <div class="g-folders">${all.map((x) => `<label class="g-f"><input type="checkbox" data-p="${esc(x.path)}" ${G.picked.includes(x.path) ? "checked" : ""}>
+        <div><b>${esc(x.name)}</b> <span class="muted small selectable">${esc(x.path)}</span><div>${estTxt(x.path)}</div></div></label>`).join("")}</div>
+      <button class="btn sm" id="g-more">${icon("plus", "s")}选择其他文件夹（工作资料盘、项目文件夹…）</button>
+      <div class="hint">建议先选最常用的一两个文件夹，以后随时可以在“索引”页添加。整块硬盘、系统盘根目录文件太多，不建议一开始就选。</div></div></div>
+    <div class="g-step"><div class="g-n">2</div><div class="g-b"><h3>建索引时占用多少 CPU</h3>
+      <div class="cpu-opts">${CPU_LEVELS.map(([k, t, d]) => `<label class="cpu-opt ${lvl === k ? "on" : ""}"><input type="radio" name="g_cpu" value="${k}" ${lvl === k ? "checked" : ""}><b>${t}</b><small>${d}</small></label>`).join("")}</div>
+      <div class="hint">不管选哪个，你在用电脑或笔记本用电池时都会自动放慢；文件名或所在文件夹已经说明内容的图片也不再做文字识别。</div></div></div>
+    <div class="g-step"><div class="g-n">3</div><div class="g-b"><h3>怎么搜</h3>
+      <div class="g-tips"><span><code>合同 2024</code> 同时包含两个词</span><span><code>htz</code> 拼音首字母找“合同章”</span>
+        <span><code>ext:pdf 通知</code> 只找 PDF</span><span><code>"年终考核"</code> 精确短语</span><span><code>张三 | 李四</code> 任意一个</span><span><code>dm:本周</code> 本周改过的</span></div>
+      <div class="hint">建索引时就能搜，已经读完的文件马上能搜到。</div></div></div>
+    <div class="row" style="margin-top:16px"><span class="muted small">${G.picked.length ? `已选 ${G.picked.length} 个文件夹${total ? `，预计首次建索引约 ${fmtDur(Math.max(60, total))}（之后只处理新增和改动的文件，很快）` : ""}` : "至少选一个文件夹"}</span>
+      <span class="spacer"></span><button class="btn primary lg" id="g-go" ${G.picked.length ? "" : "disabled"}>开始建立索引</button></div>
+  </div>`;
+  $$(".g-f input", body).forEach((c) => (c.onchange = () => {
+    const p = c.dataset.p;
+    G.picked = c.checked ? [...new Set([...G.picked, p])] : G.picked.filter((x) => x !== p);
+    renderGuide(body);
+  }));
+  $$('input[name="g_cpu"]', body).forEach((r) => (r.onchange = () => { S.cfg.cpu_level = r.value; renderGuide(body); }));
+  $("#g-more").onclick = async () => {
+    const d = await pickFolder("添加要检索的文件夹");
+    if (!d) return;
+    if (!G.picked.includes(d)) G.picked.push(d);
+    renderGuide(body);
+  };
+  $("#g-go").onclick = async () => {
+    $("#g-go").disabled = true;
+    await api("settings_save", { cpu_level: S.cfg.cpu_level || "balanced" });
+    const r = await api("roots_set", G.picked);
+    if (r && r.error) { $("#g-go").disabled = false; return toast(r.error, "err"); }
+    S.guide = null;
+    toast("已开始建立索引，建的同时就可以搜索", "ok", 4000);
+    await refreshState();
+    go("index");
+  };
+  for (const x of all) {
+    if (G.est[x.path]) continue;
+    G.est[x.path] = null;
+    api("estimate_folder", x.path).then((e) => {
+      G.est[x.path] = e;
+      if (S.st.first_run && S.page === "search" && $(".guide")) renderGuide(body);
+    });
+  }
+}
+
 async function addRoot() {
   const d = await pickFolder("添加要检索的文件夹");
   if (!d) return;
@@ -839,6 +922,34 @@ function fmtDur(sec) {
 const PHASES = [["scan", "扫描文件夹"], ["read", "读取内容"], ["tidy", "整理索引"]];
 const JOB_NAMES = { index: "更新索引", ai: "AI 整理", export: "复制文件", storage: "整理索引存储" };
 
+function fmtChars(n) {
+  n = n || 0;
+  if (n >= 1e8) return (n / 1e8).toFixed(1) + " 亿字";
+  if (n >= 1e4) return (n / 1e4).toFixed(n >= 1e6 ? 0 : 1) + " 万字";
+  return fmtNum(n) + " 字";
+}
+
+const SPEED_NAMES = { light: "省力", balanced: "均衡", fast: "全速" };
+
+// 进度明细：还要读多少、读成了什么样、跳过了多少、读出多少字
+function breakdownHtml(x) {
+  const s = x.stats || {};
+  const left = Math.max(0, (x.total || 0) - (x.done || 0));
+  const tiles = [
+    ["待读取", x.phase === "scan" ? "统计中" : fmtNum(left), "还没读的文件", ""],
+    ["读出文字", fmtNum(s.text), "Word、Excel、PDF 等", ""],
+    ["OCR 识别", fmtNum(s.ocr), "图片和扫描件", ""],
+    ["跳过 OCR", fmtNum(s.ocr_skipped), "名称已说明内容", "muted"],
+    ["只索引名称", fmtNum(s.name_only), "视频、压缩包等", "muted"],
+    ["没变化", fmtNum(s.unchanged), "不用重新读", "muted"],
+  ];
+  const sp = x.speed || {};
+  const slow = sp.now && sp.level && sp.now !== sp.level;
+  return `<div class="ix-chars">本轮已读出 <b>${fmtChars(s.chars)}</b>
+      <span class="muted small">· 速度：${SPEED_NAMES[sp.now] || "均衡"}${slow ? "（你正在用电脑或在用电池，已自动放慢）" : ""}${sp.engine === "vision" ? " · 文字识别：系统自带" : ""}</span></div>
+    <div class="ix-tiles">${tiles.map(([t, n, d, c]) => `<div class="ix-tile ${c}"><b>${n}</b><span>${t}</span><small>${d}</small></div>`).join("")}</div>`;
+}
+
 function statNums(x, full) {
   const s = x.stats || {};
   const items = [["新增", s.new, ""], ["更新", s.updated, ""], ["移除", s.removed, ""], ["读取失败", s.errors, "red"]];
@@ -867,12 +978,12 @@ function jobInfoHtml(j, full) {
     }
     const cur = (x.current || []).slice(0, full ? 8 : 3);
     const curHtml = x.phase === "read" ? `<div class="ix-sec">正在处理${x.current.length > 1 ? `（同时 ${x.current.length} 个）` : ""}</div>
-      ${cur.length ? cur.map((c) => `<div class="ix-row" title="${esc(c.path)}"><span class="spin s"></span><span class="nm">${esc(c.name)}</span><span class="tag ${c.ocr ? "ocr" : ""}">${c.ocr ? "OCR 识别中" : "读取文字"}</span><span class="muted t">${c.secs.toFixed(0)} 秒</span></div>`).join("") : `<div class="muted small">…</div>`}` : "";
+      ${cur.length ? cur.map((c) => `<div class="ix-row" title="${esc(c.path)}"><span class="spin s"></span><span class="nm">${esc(c.name)}</span><span class="tag ${c.ocr ? "ocr" : ""}">${c.ocr ? "OCR 识别中" : "读取中"}</span><span class="muted t">${c.secs.toFixed(0)} 秒</span></div>`).join("") : `<div class="muted small">…</div>`}` : "";
     const recent = (x.recent || []).slice(0, full ? 12 : 4);
     const recHtml = recent.length ? `<div class="ix-sec">刚读完</div>${recent.map((c) => `<div class="ix-row" title="${esc(c.path)}">${c.method === "error" ? icon("alert", "s red") : icon("check", "s green")}<span class="nm">${esc(c.name)}</span>
       <span class="muted t">${c.method === "error" ? `<span class="red">${esc(c.note.slice(0, 30))}</span>` : `${esc(c.how)}${c.chars ? " · " + fmtNum(c.chars) + " 字" : ""}`}${c.secs != null ? " · " + c.secs + " 秒" : ""}</span></div>`).join("")}` : "";
     const errHtml = full && (x.errors || []).length ? `<div class="ix-sec red">读取失败（${x.errors.length}）</div>${x.errors.slice(0, 10).map((c) => `<div class="ix-row" title="${esc(c.path)}">${icon("alert", "s red")}<span class="nm">${esc(c.name)}</span><span class="muted t">${esc(c.note)}</span></div>`).join("")}` : "";
-    return `${steps}${main}${statNums(x, full)}${curHtml}${recHtml}${errHtml}
+    return `${steps}${main}${breakdownHtml(x)}${statNums(x, full)}${curHtml}${recHtml}${errHtml}
       <div class="row" style="margin-top:12px">${x.stopping ? `<span class="muted small">正在停止，等手上的文件读完…</span>` : `<span class="muted small">可以随时停止，下次会从中断处继续。</span>`}<span class="spacer"></span>${x.stopping ? "" : stopBtn}${full ? "" : `<button class="btn sm" data-job="page">查看详情</button>`}</div>`;
   }
   if (j.busy) {
@@ -888,7 +999,8 @@ function jobInfoHtml(j, full) {
   let html = `<div class="ix-idle"><span class="okc">${icon("ok")}</span><div><div class="ix-big" style="margin:0">${st.first_run ? "还没有添加文件夹" : "索引是最新的"}</div>
     <div class="muted small">${fmtNum((s.n || 0) - (s.dirs || 0))} 个文件 · ${fmtNum(s.content)} 个可搜内容${j.last_time ? ` · 上次全面检查 ${esc(j.last_time)}` : ""}${j.watching ? " · 实时监控中" : ""}</div></div></div>`;
   if (last) {
-    html += `<div class="ix-sec">上次更新${last.phase === "stopped" ? "（中途停止）" : ""}：用时 ${fmtDur(last.elapsed)}${last.total ? `，读取了 ${fmtNum(last.done)} 个文件的内容` : ""}</div>${statNums(last, full)}`;
+    const ls = last.stats || {};
+    html += `<div class="ix-sec">上次更新${last.phase === "stopped" ? "（中途停止）" : ""}：用时 ${fmtDur(last.elapsed)}${last.total ? `，读取了 ${fmtNum(last.done)} 个文件、${fmtChars(ls.chars)}` : ""}${ls.ocr_skipped ? `，${fmtNum(ls.ocr_skipped)} 个因名称已说明内容跳过 OCR` : ""}</div>${statNums(last, full)}`;
     if (full && (last.errors || []).length) html += `<div class="ix-sec red">读取失败（${last.errors.length}）</div>${last.errors.slice(0, 10).map((c) => `<div class="ix-row" title="${esc(c.path)}">${icon("alert", "s red")}<span class="nm">${esc(c.name)}</span><span class="muted t">${esc(c.note)}</span></div>`).join("")}`;
   }
   if (!full && (j.activity || []).length) {
@@ -1022,9 +1134,9 @@ function bindFields(root, obj = S.cfg) {
 }
 
 const CPU_LEVELS = [
-  ["light", "省力", "只用 1 个核心，干一会儿歇一会儿。电脑配置低、或者边建索引边干活时选它，最慢"],
-  ["balanced", "均衡（推荐）", "用大约四分之一的核心，平时基本感觉不到"],
-  ["fast", "全速", "除了留 1 个核心，其余全用上。适合下班后让它一口气建完"],
+  ["light", "省力", "整个觅文平均只占约 8% 的 CPU。电脑配置低、或者边建索引边干活时选它，最慢"],
+  ["balanced", "均衡（推荐）", "平均最多占约 20% 的 CPU，平时基本感觉不到"],
+  ["fast", "全速", "不限速，只留 1 个核心给别的程序。适合下班后让它一口气建完"],
 ];
 
 function setGeneral(body) {
@@ -1034,10 +1146,33 @@ function setGeneral(body) {
       <div class="cpu-opts">${CPU_LEVELS.map(([k, t, d]) => `<label class="cpu-opt ${(S.cfg.cpu_level || "balanced") === k ? "on" : ""}">
         <input type="radio" name="cpu_level" value="${k}" ${(S.cfg.cpu_level || "balanced") === k ? "checked" : ""}><b>${t}</b><small>${d}</small></label>`).join("")}</div>
       <small class="muted" style="display:block;margin-top:8px">建索引时觅文会自动降低自己的优先级，你在用其他软件时先让给它们。搜索不受影响，永远是全速。</small>
+      <div style="margin-top:10px">${fieldHtml(["smart_speed", "bool", "智能调速", "你正在用键盘鼠标（最近 2 分钟内），或笔记本在用电池时，自动按“省力”跑；你离开电脑后再提速"])}</div>
+    </div></div>
+    <div class="card"><div class="card-h"><h3>图片和扫描件的文字识别（OCR）</h3></div><div class="card-b">
+      <label class="radio-line"><input type="radio" name="ocr_mode" value="smart" ${(S.cfg.ocr_mode || "smart") === "smart" ? "checked" : ""}>
+        <span><b>智能（推荐）</b><small>文件名或所在文件夹已经说明了内容的图片和扫描件不做 OCR，例如“2024秋季运动会/IMG_3307.jpg”“张三身份证.jpg”，按名称就能搜到。大大减少 OCR 的时间和 CPU。相机、微信、截图自动起的名字（IMG_、微信图片_、Screenshot…）照常识别</small></span></label>
+      <label class="radio-line"><input type="radio" name="ocr_mode" value="all" ${S.cfg.ocr_mode === "all" ? "checked" : ""}>
+        <span><b>全部识别</b><small>所有图片和扫描件都做 OCR，图片里的每个字都能搜到，但慢得多。从“智能”改成这个后，以前跳过的会自动补做</small></span></label>
+      <small class="muted" style="display:block;margin-top:6px">有文字的 PDF（不是扫描件）直接读取文字，从来不做 OCR。</small>
+      ${S.st.vision ? `<div class="row" style="margin-top:10px;gap:8px"><span class="small">识别引擎</span><select data-k="ocr_engine">
+        <option value="auto" ${(S.cfg.ocr_engine || "auto") === "auto" ? "selected" : ""}>Mac 系统自带（推荐，快约 7 倍、几乎不占 CPU）</option>
+        <option value="builtin" ${S.cfg.ocr_engine === "builtin" ? "selected" : ""}>觅文内置 OCR</option></select></div>` : ""}
     </div></div>
     <div class="card" id="storageCard"><div class="card-h"><h3>索引存储</h3></div><div class="card-b"><span class="muted small">正在读取…</span></div></div>
     <div class="card"><div class="card-h"><h3>索引与识别</h3></div><div class="card-b">${GENERAL.filter((f) => f[1] === "bool").map((f) => fieldHtml(f)).join("")}</div></div>
-    <div class="card"><div class="card-h"><h3>数值</h3></div><div class="card-b grid2">${GENERAL.filter((f) => f[1] !== "bool").map((f) => fieldHtml(f)).join("")}</div></div></div>`;
+    <div class="card"><div class="card-h"><h3>数值</h3></div><div class="card-b grid2">${GENERAL.filter((f) => f[1] !== "bool").map((f) => fieldHtml(f)).join("")}</div></div>
+    <div class="card"><div class="card-h"><h3>遇到问题</h3></div><div class="card-b">
+      <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn" id="diagExport">导出问题报告</button><button class="btn ghost" id="diagLogs">打开日志文件夹</button></div>
+      <small class="muted" style="display:block;margin-top:8px">问题报告是一个压缩包，里面有程序日志、电脑基本情况和设置（API Key 等密钥已去掉），会放在桌面上。可能包含你索引的文件夹路径和出错的文件名，但没有文件内容和搜索记录。发给帮你排查问题的人即可。</small>
+    </div></div></div>`;
+  $("#diagExport").onclick = async () => {
+    const r = await api("export_report");
+    if (r.error) return toast(r.error, "err", 5000);
+    toast("问题报告已放到：" + r.path, "ok", 6000);
+    api("open_any", r.path.replace(/[\\/][^\\/]+$/, ""));
+  };
+  $("#diagLogs").onclick = () => api("open_logs");
+  $$('input[name="ocr_mode"]', body).forEach((r) => (r.onchange = () => { S.cfg.ocr_mode = r.value; markDirty(); }));
   $$('input[name="cpu_level"]', body).forEach((r) => (r.onchange = () => {
     S.cfg.cpu_level = r.value;
     $$(".cpu-opt", body).forEach((l) => l.classList.toggle("on", l.contains(r)));

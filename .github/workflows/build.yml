@@ -66,7 +66,7 @@ jobs:
           --hidden-import win32com.client --hidden-import pythoncom
           --hidden-import anthropic --hidden-import olefile --collect-submodules watchdog
           --collect-all webview --collect-all clr_loader --hidden-import clr
-          --icon assets/icon.ico --add-data "webui;webui" --add-data "assets/icon.png;assets" --hidden-import pystray._win32 app.py
+          --icon assets/icon.ico --add-data "webui;webui" --add-data "pinyin_table.txt;." --add-data "assets/icon.png;assets" --hidden-import pystray._win32 app.py
 
       - name: 编译（Mac）
         if: runner.os == 'macOS'
@@ -76,14 +76,14 @@ jobs:
           --collect-all rapidocr_onnxruntime
           --hidden-import anthropic --hidden-import olefile --collect-submodules watchdog
           --collect-all webview
-          --icon assets/icon.icns --add-data "webui:webui" --add-data "assets/icon.png:assets" app.py
+          --icon assets/icon.icns --add-data "webui:webui" --add-data "pinyin_table.txt:." --hidden-import Vision --hidden-import Quartz --add-data "assets/icon.png:assets" app.py
 
       # Windows 主程序没有控制台窗口，不能当命令行用；另做一个小的命令行程序 miwen-cli.exe 放在同一文件夹
       - name: 编译命令行（Windows）
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --console --name miwen-cli --contents-directory _cli --exclude-module cv2 --exclude-module numpy --exclude-module fitz --exclude-module pymupdf --exclude-module docx --exclude-module pptx --exclude-module openpyxl --exclude-module xlrd --exclude-module olefile --exclude-module win32com --exclude-module pythoncom --exclude-module PIL --exclude-module rapidocr_onnxruntime --exclude-module onnxruntime --exclude-module webview --exclude-module anthropic --exclude-module watchdog --exclude-module tkinter --distpath build/cli-dist cli.py
+          pyinstaller --noconfirm --console --name miwen-cli --contents-directory _cli --exclude-module cv2 --exclude-module numpy --exclude-module fitz --exclude-module pymupdf --exclude-module docx --exclude-module pptx --exclude-module openpyxl --exclude-module xlrd --exclude-module olefile --exclude-module win32com --exclude-module pythoncom --exclude-module PIL --exclude-module rapidocr_onnxruntime --exclude-module onnxruntime --exclude-module webview --exclude-module anthropic --exclude-module watchdog --exclude-module tkinter --add-data "pinyin_table.txt;." --distpath build/cli-dist cli.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item -Path build/cli-dist/miwen-cli/* -Destination dist/MiWen -Recurse -Force
 

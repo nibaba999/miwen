@@ -11,6 +11,6 @@ fi
 .venv/bin/pyinstaller --noconfirm --clean --windowed --name 觅文 \
   --osx-bundle-identifier com.miwen.indexer \
   --collect-all rapidocr_onnxruntime --hidden-import anthropic --collect-submodules watchdog \
-  --collect-all webview --icon assets/icon.icns --add-data "webui:webui" --add-data "assets/icon.png:assets" app.py
+  --collect-all webview --icon assets/icon.icns --add-data "webui:webui" --add-data "pinyin_table.txt:." --hidden-import Vision --hidden-import Quartz --add-data "assets/icon.png:assets" app.py
 echo
 echo "完成：dist/觅文.app （可拖到“应用程序”文件夹）"

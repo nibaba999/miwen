@@ -10,6 +10,10 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 import extractors
+import logging
+
+_log = logging.getLogger("miwen")
+_log.addHandler(logging.NullHandler())   # 没开日志（命令行、测试）时不往屏幕上打
 
 # macOS 上这些“文件夹”其实是程序包，里面成千上万个文件没有检索价值
 BUNDLE_SUFFIXES = (".app", ".photoslibrary", ".bundle", ".framework", ".plugin", ".kext",
@@ -119,7 +123,8 @@ class Indexer:
         self._phase = "scan"
         self._phase_t0 = self._t0
         self._counts = {"scanned": 0, "done": 0, "total": 0, "root": ""}
-        self.stats = {"new": 0, "updated": 0, "removed": 0, "errors": 0, "unchanged": 0}
+        self.stats = {"new": 0, "updated": 0, "removed": 0, "errors": 0, "unchanged": 0,
+                      "name_only": 0, "text": 0, "ocr": 0, "ocr_skipped": 0, "chars": 0}
 
     def stop(self):
         self._stop.set()
@@ -147,9 +152,13 @@ class Indexer:
             "rate": round(rate, 2) if rate else None, "eta": round(eta) if eta is not None else None,
             "stats": dict(self.stats), "stopping": self._stop.is_set(),
             "current": [{"path": p, "name": os.path.basename(p), "secs": round(now - t, 1),
-                         "ocr": os.path.splitext(p)[1].lower() in (extractors.IMAGE_EXT | extractors.PDF_EXT)}
+                         "ocr": os.path.splitext(p)[1].lower() in extractors.IMAGE_EXT
+                         and extractors._skip_ocr(p, self.settings) is None}
                         for p, t in cur],
             "recent": recent, "errors": errors,
+            "speed": {"level": self.settings.get("cpu_level", "balanced"),
+                      "now": SPEED.current_level(self.settings) or self.settings.get("cpu_level", "balanced"),
+                      "engine": extractors.ocr_engine_name()},
         }
 
     def filters(self):
@@ -188,13 +197,12 @@ class Indexer:
             stack.extend(sorted(subdirs, reverse=True))
 
     # ---------- 单个文件 ----------
-    def _extract_paced(self, p, st, f, pause):
-        """读一个文件，然后按“CPU 占用”设置歇一会儿，给别的程序留出 CPU。"""
-        t = time.time()
-        res = self._extract(p, st, f)
-        if pause > 0:
-            self._stop.wait(min(5.0, (time.time() - t) * pause))
-        return res
+    def _extract_paced(self, p, st, f):
+        """先看 CPU 用量是否超过设置的上限（超了就等一等），再读一个文件。"""
+        gov = getattr(self, "gov", None)
+        if gov is not None:
+            gov.wait()
+        return self._extract(p, st, f)
 
     def _extract(self, p, st, f):
         """读取一个文件的内容（可在多个线程里同时进行，不碰数据库）。返回 Result 或异常。"""
@@ -218,9 +226,20 @@ class Indexer:
             method, n, note = "error", 0, str(res)[:120] or type(res).__name__
         else:
             method, n, note = res.method, len(res.text or ""), res.note or ""
+        how = self.METHOD_NAMES.get(method, method)
+        if extractors.SKIP_NOTE in note:
+            how = "跳过 OCR（名称已说明内容）"
         item = {"name": os.path.basename(p), "path": p, "method": method,
-                "how": self.METHOD_NAMES.get(method, method), "chars": n, "note": note,
+                "how": how, "chars": n, "note": note,
                 "secs": round(time.time() - t_start, 1) if t_start else None, "time": time.strftime("%H:%M:%S")}
+        st = self.stats
+        if method in ("ocr", "mixed"):
+            st["ocr"] += 1
+        elif method == "text":
+            st["text"] += 1
+        if note and extractors.SKIP_NOTE in note or "未做 OCR" in note:
+            st["ocr_skipped"] += 1
+        st["chars"] += n
         with self._ilock:
             self._current.pop(p, None)
             self._recent.insert(0, item)
@@ -236,6 +255,7 @@ class Indexer:
         if isinstance(res, Exception):
             stats["errors"] += 1
             msg = str(res)[:200] or type(res).__name__
+            _log.warning("读取失败 %s：%s", p, msg)
             self.db.upsert(p, st.st_size, st.st_mtime, kind, "error", None, "", "读取失败：%s" % msg, 0, fid=fid)
             return
         review = 0
@@ -255,14 +275,21 @@ class Indexer:
     def run(self, force=False):
         """增量更新：只处理新增或修改过的文件；已删除的从索引移除。force=True 时重新读取全部内容。"""
         with INDEX_LOCK:
-            low = self.settings.get("cpu_level", "balanced") != "fast"
-            if low:
-                set_low_priority(True)
+            level = self.settings.get("cpu_level", "balanced")
+            self.gov = CpuGovernor(lambda: target_cores(self.settings), self._stop)
+            set_low_priority(level != "fast", level)
+            win_low = level != "fast" and _win_process_priority(True)
+            extractors.OCR_HOOK = self.gov.wait
+            extractors.OCR_ENGINE = self.settings.get("ocr_engine", "auto")
+            t0 = time.time()
             try:
                 return self._run(force)
             finally:
-                if low:
-                    set_low_priority(False)
+                extractors.OCR_HOOK = None
+                if win_low:
+                    _win_process_priority(False)
+                _log.info("索引%s：用时 %.0f 秒，CPU 档位 %s，限速等待 %.0f 秒，%s", "（全部重读）" if force else "",
+                          time.time() - t0, level, self.gov.waited, dict(self.stats))
 
     def _run(self, force):
         self._stop.clear()
@@ -282,24 +309,31 @@ class Indexer:
             for p, is_dir, st in self._walk(root, f):
                 seen.add(p)
                 n_scanned += 1
+                if n_scanned % 200 == 0:
+                    self.gov.wait()
                 self._counts["scanned"] = n_scanned
                 old = known.get(p)
                 size = None if is_dir else st.st_size
                 readable = not is_dir and f.read_content(p)
-                if not force and old and old[1] == size and abs((old[2] or 0) - st.st_mtime) < 1:
+                if not force and old and old[1] == size and abs((old[2] or 0) - st.st_mtime) < 0.001:   # 以前容差 1 秒：1 秒内再次保存、大小不变的修改会漏掉
                     # 文件没变，但以前只索引了名称（当时这种类型不读内容）或读取失败、现在可以读了 → 重读
                     # 反过来：这种类型现在设为只索引名称，但以前读过内容 → 去掉内容，省空间
                     drop = not is_dir and not readable and old[3] in ("text", "ocr", "mixed")
                     # 读取程序升级、这类文件的读法改进了（如旧版 doc）→ 重读一次
                     upgraded = retry_errors and old[3] != "name" and (
                         os.path.splitext(p)[1].lower() in extractors.REREAD_ON_UPGRADE or "旧版 doc" in (old[4] or ""))
+                    # 以前因“名称已说明内容”跳过了 OCR，现在改成全部识别 → 重读
+                    want_ocr = (s.get("ocr_mode", "smart") == "all" and s.get("ocr_enabled", True)
+                                and extractors.SKIP_NOTE in (old[4] or ""))
                     if not drop and not (readable and ((old[3] == "error" and retry_errors) or upgraded
-                                                       or (old[3] == "name" and not old[4]))):
+                                                       or (old[3] == "name" and not old[4]) or want_ocr)):
                         stats["unchanged"] += 1
                         continue
                 if not readable:
                     self._index_name(p, st, is_dir, old)   # 只索引名称：很快，直接写入
                     stats["updated" if old else "new"] += 1
+                    if not is_dir:
+                        stats["name_only"] += 1
                 else:
                     content_todo.append((p, st, old))
                 if time.time() - last > 0.5:
@@ -356,18 +390,20 @@ class Indexer:
         total = len(todo)
         if not total:
             return
-        workers, threads, pause = cpu_plan(self.settings)
+        workers, threads, _target = cpu_plan(self.settings)
         extractors.OCR_THREADS = threads
+        level = self.settings.get("cpu_level", "balanced")
         t0 = last_commit = time.time()
         done = 0
         it = iter(todo)
-        with ThreadPoolExecutor(workers, thread_name_prefix="miwen-read") as ex:
+        with ThreadPoolExecutor(workers, thread_name_prefix="miwen-read",
+                                initializer=set_low_priority, initargs=(level != "fast", level)) as ex:
             running = {}
 
             def submit_next():
                 item = next(it, None)
                 if item is not None and not self._stop.is_set():
-                    running[ex.submit(self._extract_paced, item[0], item[1], f, pause)] = item
+                    running[ex.submit(self._extract_paced, item[0], item[1], f)] = item
             for _ in range(workers * 2):           # 少量排队，保证线程一直有活干
                 submit_next()
             while running:
@@ -379,6 +415,7 @@ class Indexer:
                         t_start = self._current.get(p)
                     self._note_done(p, res, t_start)
                     self._store(p, st, old, res, stats)
+                    self.gov.wait()                 # 写入索引（分词）也算在限额里
                     stats["updated" if old else "new"] += 1
                     done += 1
                     self._counts["done"] = done
@@ -421,7 +458,8 @@ class Indexer:
 
     def process_paths(self, paths):
         """新建 / 修改 / 删除 / 改名的路径 → 更新对应记录。返回统计。"""
-        stats = {"new": 0, "updated": 0, "removed": 0, "errors": 0, "unchanged": 0}
+        stats = {"new": 0, "updated": 0, "removed": 0, "errors": 0, "unchanged": 0,
+                      "name_only": 0, "text": 0, "ocr": 0, "ocr_skipped": 0, "chars": 0}
         with INDEX_LOCK:
             f = self.filters()
             for p in dict.fromkeys(os.path.normpath(x) for x in paths):
@@ -446,7 +484,7 @@ class Indexer:
                 for q, qdir, qst in items:
                     o = old if q == p else self.db.get_by_path(q)
                     size = None if qdir else qst.st_size
-                    if o and o[1] == size and abs((o[2] or 0) - qst.st_mtime) < 1:
+                    if o and o[1] == size and abs((o[2] or 0) - qst.st_mtime) < 0.001:
                         stats["unchanged"] += 1
                         continue
                     if qdir or not f.read_content(q):
@@ -461,23 +499,134 @@ class Indexer:
 
 
 CPU_LEVELS = {
-    # 名称：(最多用几个 CPU 核心, 每读完一个文件歇多久（相对读取用时）)
-    "light": (lambda c: 1, 1.0),                              # 省力：1 个核心，干一半歇一半
-    "balanced": (lambda c: max(1, min(4, c // 4)), 0.3),       # 均衡：约四分之一的核心
-    "fast": (lambda c: max(1, c - 1), 0.0),                   # 全速：留 1 个核心给别的程序
+    # 名称：(最多开几个线程, 整个觅文平均最多占用整台电脑 CPU 的比例；None = 不限)
+    "light": (lambda c: 1, 0.08),                             # 省力：约 8%
+    "balanced": (lambda c: max(1, min(4, c // 4)), 0.20),      # 均衡：约 20%
+    "fast": (lambda c: max(1, c - 1), None),                  # 全速：留 1 个核心给别的程序
 }
 
 
 def cpu_plan(settings):
-    """按“CPU 占用”设置算出：同时读几个文件、每个 OCR 用几个线程、每个文件后歇多久。
-    总线程数不超过预算，避免像以前那样把所有核心占满、电脑卡死。"""
+    """按“CPU 占用”设置算出：同时读几个文件、每个 OCR 用几个线程、平均最多占几个核心。"""
     cpus = os.cpu_count() or 4
-    budget_fn, pause = CPU_LEVELS.get(settings.get("cpu_level", "balanced"), CPU_LEVELS["balanced"])
-    budget = budget_fn(cpus)
+    threads_fn, share = CPU_LEVELS.get(settings.get("cpu_level", "balanced"), CPU_LEVELS["balanced"])
+    budget = threads_fn(cpus)
     n = int(settings.get("read_workers", 0) or 0)
     workers = n if n > 0 else budget
     threads = max(1, budget // workers)
-    return workers, threads, pause
+    target = None if share is None else max(0.25, cpus * share)
+    return workers, threads, target
+
+
+def target_cores(settings):
+    """现在允许平均占用几个核心（None = 不限）。智能调速会在你用电脑时临时降到“省力”。"""
+    level = settings.get("cpu_level", "balanced")
+    override = SPEED.current_level(settings)
+    if override:
+        level = override
+    return cpu_plan(dict(settings, cpu_level=level))[2]
+
+
+class CpuGovernor:
+    """CPU 限速器：统计整个觅文进程用掉的 CPU 时间，超过“平均 N 个核心”就让调用的线程等一等。
+    不管是读文件、OCR、写索引还是扫描文件夹，都算在里面，所以上限是硬的。"""
+
+    WINDOW = 3.0
+
+    def __init__(self, target_fn, stop=None):
+        self.target_fn = target_fn
+        self.stop = stop
+        self.lock = threading.Lock()
+        self.t0, self.c0 = time.monotonic(), time.process_time()
+        self.waited = 0.0
+
+    def wait(self):
+        for _ in range(20):                  # 最多等约 20 秒，然后先干一点再说
+            target = self.target_fn()
+            if not target:
+                return
+            with self.lock:
+                now, cpu = time.monotonic(), time.process_time()
+                wall, used = now - self.t0, cpu - self.c0
+                need = used / target - wall  # 还得歇多久，平均值才会降到上限以内
+                if need <= 0 and wall > self.WINDOW:
+                    # 窗口往前滑：保留一半历史，避免忽快忽慢
+                    self.t0, self.c0 = now - wall / 2, cpu - used / 2
+            if need <= 0.02:
+                return
+            t = min(need, 1.0)
+            self.waited += t
+            if self.stop is not None:
+                if self.stop.wait(t):
+                    return
+            else:
+                time.sleep(t)
+
+
+class SmartSpeed:
+    """智能调速：你正在用电脑（最近 2 分钟有键盘鼠标操作）或笔记本在用电池时，临时按“省力”跑。"""
+
+    IDLE_SECS = 120
+
+    def __init__(self):
+        self._cache = (0.0, None)
+
+    def current_level(self, settings):
+        if not settings.get("smart_speed", True) or settings.get("cpu_level") == "light":
+            return None
+        now = time.monotonic()
+        if now - self._cache[0] < 5:
+            return self._cache[1]
+        level = None
+        try:
+            if on_battery() or idle_seconds() < self.IDLE_SECS:
+                level = "light"
+        except Exception:
+            level = None
+        self._cache = (now, level)
+        return level
+
+
+def idle_seconds():
+    """距离上次键盘 / 鼠标操作过了几秒；拿不到时返回很大的数（按“没人在用”处理）。"""
+    if sys.platform.startswith("win"):
+        import ctypes
+
+        class LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+        li = LASTINPUTINFO()
+        li.cbSize = ctypes.sizeof(li)
+        if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(li)):
+            return (ctypes.windll.kernel32.GetTickCount() - li.dwTime) / 1000.0
+        return 1e9
+    if sys.platform == "darwin":
+        import Quartz
+        return float(Quartz.CGEventSourceSecondsSinceLastEventType(
+            Quartz.kCGEventSourceStateCombinedSessionState, Quartz.kCGAnyInputEventType))
+    return 1e9
+
+
+def on_battery():
+    """笔记本是否正在用电池（台式机、拿不到时返回 False）。"""
+    if sys.platform.startswith("win"):
+        import ctypes
+
+        class SPS(ctypes.Structure):
+            _fields_ = [("ACLineStatus", ctypes.c_byte), ("BatteryFlag", ctypes.c_byte),
+                        ("BatteryLifePercent", ctypes.c_byte), ("SystemStatusFlag", ctypes.c_byte),
+                        ("BatteryLifeTime", ctypes.c_ulong), ("BatteryFullLifeTime", ctypes.c_ulong)]
+        s = SPS()
+        if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(s)):
+            return s.ACLineStatus == 0 and s.BatteryFlag != -128 and (s.BatteryFlag & 128) == 0
+        return False
+    if sys.platform == "darwin":
+        import subprocess
+        out = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=3).stdout
+        return "Battery Power" in out
+    return False
+
+
+SPEED = SmartSpeed()
 
 
 def worker_count(settings):
@@ -485,21 +634,37 @@ def worker_count(settings):
     return cpu_plan(settings)[0]
 
 
-_nice_done = False
+def _win_process_priority(low):
+    """Windows：建索引期间整个觅文“低于正常”优先级（OCR 引擎自己开的线程也包括在内），结束后恢复。"""
+    if not sys.platform.startswith("win"):
+        return False
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        return bool(k.SetPriorityClass(k.GetCurrentProcess(), 0x00004000 if low else 0x00000020))
+    except Exception:
+        return False
 
 
-def set_low_priority(on):
-    """建索引时把觅文的优先级调低：电脑忙的时候先让给你正在用的程序。"""
-    global _nice_done
+def set_low_priority(on, level="balanced"):
+    """把当前线程（建索引的线程）设为“后台”：电脑忙的时候先让给你正在用的程序。
+    只影响建索引的线程，界面和搜索照常是正常优先级。
+    Windows：后台模式，CPU 和读硬盘都排在后面；Mac：后台服务等级，Apple 芯片上主要用能效核心。"""
+    if not on:
+        return
     try:
         if sys.platform.startswith("win"):
             import ctypes
             k = ctypes.windll.kernel32
-            k.SetPriorityClass(k.GetCurrentProcess(), 0x00004000 if on else 0x00000020)  # 低于正常 / 正常
-        elif on and not _nice_done:
-            # Mac / Linux：调低后普通权限调不回来，所以只调一次，幅度适中（搜索本身很轻，不受影响）
+            k.SetThreadPriority(k.GetCurrentThread(), 0x00010000)     # THREAD_MODE_BACKGROUND_BEGIN
+        elif sys.platform == "darwin":
+            import ctypes
+            libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+            # UTILITY：比你正在用的程序优先级低。不用更低的 BACKGROUND：那样系统文字识别会被压得极慢
+            # （实测 40 张图从 8 秒变成 60 秒），CPU 用量已经由限速器控制了
+            libc.pthread_set_qos_class_self_np(0x11, 0)
+        else:
             os.setpriority(os.PRIO_PROCESS, 0, max(os.getpriority(os.PRIO_PROCESS, 0), 10))
-            _nice_done = True
     except Exception:
         pass
 
