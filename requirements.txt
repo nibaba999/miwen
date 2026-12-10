@@ -15,3 +15,11 @@ pystray>=0.19; sys_platform == "win32"
 # Mac：系统自带的文字识别（比内置 OCR 快约 7 倍、省 CPU）；拿不到时自动用内置 OCR
 pyobjc-framework-Vision>=10; sys_platform == "darwin"
 pyobjc-framework-Quartz>=10; sys_platform == "darwin"   # Mac：智能调速读取键盘鼠标空闲时间
+# Windows：系统自带的文字识别（Windows.Media.Ocr），和内置 OCR 组合使用；拿不到时自动只用内置 OCR
+winrt-runtime>=2.0; sys_platform == "win32"
+winrt-Windows.Foundation>=2.0; sys_platform == "win32"
+winrt-Windows.Foundation.Collections>=2.0; sys_platform == "win32"
+winrt-Windows.Globalization>=2.0; sys_platform == "win32"
+winrt-Windows.Graphics.Imaging>=2.0; sys_platform == "win32"
+winrt-Windows.Media.Ocr>=2.0; sys_platform == "win32"
+winrt-Windows.Storage.Streams>=2.0; sys_platform == "win32"

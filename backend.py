@@ -23,6 +23,7 @@ import output
 import providers
 import updater
 import diag
+import sysocr
 import dupes
 import query as Q
 import quota
@@ -211,6 +212,7 @@ class Backend:
             "basket": len(self.basket), "last_index": self.last_index, "usage_today": u,
             "platform": "mac" if IS_MAC else ("win" if IS_WIN else "other"),
             "vision": extractors.vision_available(),
+            "sysocr": {"ok": sysocr.available(), "name": sysocr.name(), "why": sysocr.why_unavailable()},
             "has_window": self.window is not None, "sep": os.sep,
             "desktop": os.path.join(os.path.expanduser("~"), "Desktop"), "start": self.start_page,
         }
@@ -942,9 +944,8 @@ class Backend:
                 ocr += 1
             elif f.read_content(p):
                 text += 1
-        vision = extractors.ocr_engine_name() == "vision" or (
-            self.settings.get("ocr_engine", "auto") != "builtin" and extractors.vision_available())
-        per_ocr = 0.25 if vision else 1.2          # 实测：“均衡”档每张图 / 每份扫描件的平均用时（秒）
+        light = self.settings.get("ocr_engine", "auto") != "builtin" and extractors.vision_available()
+        per_ocr = 0.3 if light else 1.2           # 实测：“均衡”档每张图 / 每份扫描件的平均用时（秒）
         secs = ocr * per_ocr + text * 0.05 + files * 0.002
         return {"files": files, "ocr": ocr, "complete": complete, "secs": round(secs)}
 

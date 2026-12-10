@@ -12,7 +12,7 @@ DEFAULTS = {
     "ocr_enabled": True,
     "max_ocr_pages": 30,         # 每个扫描版 PDF 最多识别多少页
     "ocr_mode": "smart",         # smart：文件名或所在文件夹已说明内容的图片 / 扫描件不做 OCR；all：全部识别
-    "ocr_engine": "auto",        # auto：Mac 用系统自带文字识别；builtin：总用内置 OCR
+    "ocr_engine": "auto",        # auto：组合识别（系统自带先认 + 内置 OCR 补认没把握的行）；system：只用系统自带；builtin：只用内置 OCR
     "cpu_level": "balanced",     # 建索引占用多少 CPU：light 省力 / balanced 均衡 / fast 全速
     "smart_speed": True,         # 你在用电脑、或笔记本用电池时，自动按“省力”跑
     "read_workers": 0,           # 同时读取 / 识别的文件数，0 = 按“CPU 占用”自动

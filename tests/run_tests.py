@@ -311,6 +311,7 @@ def main():
     update_tests(tmp)
     smart_ocr_tests(tmp)
     feature_tests(tmp)
+    combo_ocr_tests(tmp)
 
     section("5. 输出（复制文件 + Excel 清单 + 压缩包）")
     rows_all = d.get_many(d.all_ids("ext:jpg;png;pdf"))
@@ -650,6 +651,100 @@ def feature_tests(tmp):
     dd.close()
     dd = dbm.DB(os.path.join(tmp, "feature.db"))
     check("旧索引打开时自动补上拼音", [r["name"] for r in dd.search("htz")[0]] == ["合同章.txt"])
+    dd.close()
+
+
+def combo_ocr_tests(tmp):
+    section("4k. 组合识别：系统自带先认，没把握的行用内置 OCR 补；重复图片只认一次")
+    import sysocr
+    lq = extractors.line_quality
+    check("把握分：常用字、数字、符号 → 高", lq("关于做好期末考核工作的通知") > 0.95 and lq("金额：￥1,280.00 元 ①→") > 0.95)
+    check("把握分：认成生僻字 / 繁体怪字 → 低", lq("出租车专用変票") < extractors.WEAK and lq("金額") < extractors.WEAK)
+    check("把握分：框很宽、字很少（多半漏了字） → 低",
+          lq("关于通知", [[0, 0], [900, 0], [900, 30], [0, 30]]) < extractors.WEAK
+          and lq("关于做好期末考核工作的通知", [[0, 0], [400, 0], [400, 30], [0, 30]]) > extractors.WEAK)
+    check("把握分：引擎自己的置信度也算进去", lq("通知", None, 0.4) < extractors.WEAK and lq("通知", None, 0.95) > 0.95)
+
+    # 用“假的系统识别”模拟：内置 OCR 先认出正确答案，再把其中一行改错、删掉一行，交给组合识别
+    src = os.path.join(tmp, "资料", "杂项", "IMG_0001.jpg")
+    img = extractors._shrink(extractors.read_image_file(src), 1600)
+    truth = extractors._builtin_lines(img)
+    check("样张能认出几行字", len(truth) >= 2, len(truth))
+    i_bad = max(range(len(truth)), key=lambda i: len(truth[i][1]))
+    fake = [(b, t, None) for b, t, _c in truth]
+    b0, t0, _ = fake[i_bad]
+    fake[i_bad] = (b0, "変" * max(2, len(t0) // 2) + "龘", None)     # 认错：一串生僻字
+    real = (sysocr.available, sysocr.recognize, extractors.OCR_ENGINE)
+    calls = {"n": 0}
+
+    def fake_rec(_img):
+        calls["n"] += 1
+        return list(fake)
+    try:
+        sysocr.available = lambda: True
+        sysocr.recognize = fake_rec
+        extractors.OCR_ENGINE = "auto"
+        for k in extractors.STATS:
+            extractors.STATS[k] = 0
+        text, conf = extractors.ocr_array(img)
+        st = dict(extractors.STATS)
+        check("组合识别：认错的那一行被内置 OCR 纠正", t0.replace(" ", "") in text.replace(" ", "")
+              and "龘" not in text and st["fixed_lines"] == 1 and st["rechecked_lines"] == 1, (text[:80], st))
+        check("组合识别：有把握的行不再重认（省 CPU）", st["rechecked_lines"] == 1 and st["builtin_full"] == 0, st)
+        extractors.OCR_ENGINE = "system"
+        text_s, _ = extractors.ocr_array(img)
+        check("只用系统自带：不调用内置 OCR", "龘" in text_s)
+        # 系统一个字都没认出来 → 内置 OCR 整张认
+        fake[:] = []
+        extractors.OCR_ENGINE = "auto"
+        for k in extractors.STATS:
+            extractors.STATS[k] = 0
+        text_e, _ = extractors.ocr_array(img)
+        check("系统一个字都没认出 → 内置 OCR 整张认", "王芳" in text_e and extractors.STATS["builtin_full"] == 1)
+        # 系统认出的字很少：用内置 OCR 找一遍位置，把漏掉的行补上
+        fake[:] = [(truth[0][0], truth[0][1], None)]
+        for k in extractors.STATS:
+            extractors.STATS[k] = 0
+        text_m, _ = extractors.ocr_array(img)
+        if len("".join(truth[0][1].split())) < 8:
+            check("系统漏掉整行 → 找出来补上", extractors.STATS["found_missing"] >= 1 and "王芳" in text_m,
+                  (text_m[:60], dict(extractors.STATS)))
+        extractors.OCR_ENGINE = "builtin"
+        n0 = calls["n"]
+        extractors.ocr_array(img)
+        check("只用内置 OCR：不调用系统识别", calls["n"] == n0)
+        sysocr.available = lambda: False
+        extractors.OCR_ENGINE = "auto"
+        check("系统识别不可用时自动只用内置 OCR", extractors.ocr_engine_name() == "builtin")
+    finally:
+        sysocr.available, sysocr.recognize, extractors.OCR_ENGINE = real
+    check("Windows 识别结果：中文前后不加空格（“6月30日”能整体搜到），英文单词之间保留空格",
+          sysocr._join_words(["关", "于", "6", "月", "30", "日", "MiWen", "local", "2025", "年"]) == "关于6月30日MiWen local 2025年"
+          and sysocr._join_words(["Total", "1", ",280.00", "(50%", ")"]) == "Total 1,280.00 (50%)")
+    check("默认是组合识别", config.DEFAULTS["ocr_engine"] == "auto")
+
+    # 重复图片只认一次
+    fx = os.path.join(tmp, "重复图片")
+    os.makedirs(os.path.join(fx, "a"))
+    os.makedirs(os.path.join(fx, "b"))
+    shutil.copy(src, os.path.join(fx, "a", "IMG_1001.jpg"))
+    shutil.copy(src, os.path.join(fx, "b", "IMG_2002.jpg"))
+    dd = dbm.DB(os.path.join(tmp, "dupocr.db"))
+    S2 = dict(config.DEFAULTS, roots=[os.path.join(fx, "a")], ocr_engine="builtin", read_workers=1)
+    indexer.Indexer(dd, S2).run()
+    S3 = dict(S2, roots=[os.path.join(fx, "a"), os.path.join(fx, "b")])
+    for k in extractors.STATS:
+        extractors.STATS[k] = 0
+    st = indexer.Indexer(dd, S3).run()
+    r = dd.conn.execute("SELECT * FROM files WHERE name='IMG_2002.jpg'").fetchone()
+    check("内容完全相同的图片不再识别，直接沿用结果", st["ocr_reused"] == 1 and extractors.STATS["builtin_full"] == 0
+          and "王芳" in (r["content"] or "") and r["method"] == "ocr", (st, dict(r)))
+    with open(os.path.join(fx, "b", "IMG_2002.jpg"), "ab") as fh:
+        fh.write(b"0")                                   # 内容变了一点：要重新识别
+    for k in extractors.STATS:
+        extractors.STATS[k] = 0
+    st = indexer.Indexer(dd, S3).run()
+    check("内容不同就照常识别", st["ocr_reused"] == 0 and extractors.STATS["builtin_full"] == 1, st)
     dd.close()
 
 

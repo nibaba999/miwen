@@ -123,8 +123,9 @@ class Indexer:
         self._phase = "scan"
         self._phase_t0 = self._t0
         self._counts = {"scanned": 0, "done": 0, "total": 0, "root": ""}
+        self._run_cache, self._dup_src = {}, {}
         self.stats = {"new": 0, "updated": 0, "removed": 0, "errors": 0, "unchanged": 0,
-                      "name_only": 0, "text": 0, "ocr": 0, "ocr_skipped": 0, "chars": 0}
+                      "name_only": 0, "text": 0, "ocr": 0, "ocr_skipped": 0, "ocr_reused": 0, "chars": 0}
 
     def stop(self):
         self._stop.set()
@@ -214,9 +215,50 @@ class Indexer:
         try:
             if st.st_size > float(s.get("max_file_mb", 200)) * 1024 * 1024:
                 return extractors.Result("", "name", note="文件过大，只索引文件名")
-            return extractors.extract(p, s)
+            h = self._ocr_key(p, st, s)
+            if h:
+                hit = self._reuse(p, st, h)
+                if hit is not None:
+                    return hit
+            res = extractors.extract(p, s)
+            if h and res.method in ("ocr", "mixed"):
+                with self._ilock:
+                    self._run_cache[h] = res
+            return res
         except Exception as e:  # 单个文件出错不影响整体
             return e
+
+    REUSED = "内容和另一个已识别的文件完全相同，沿用识别结果"
+
+    def _ocr_key(self, p, st, s):
+        """要做 OCR 的图片 / PDF → 文件内容的指纹（用来认出内容完全相同的副本）；不需要 OCR 的返回 None。"""
+        ext = os.path.splitext(p)[1].lower()
+        if not s.get("ocr_enabled", True) or ext not in (extractors.IMAGE_EXT | extractors.PDF_EXT):
+            return None
+        if ext in extractors.IMAGE_EXT and (st.st_size < int(s.get("min_image_bytes", 15_000))
+                                            or extractors._skip_ocr(p, s) is not None):
+            return None
+        return _file_hash(p)
+
+    def _reuse(self, p, st, h):
+        """同一轮里已经识别过、或者索引里已有内容完全相同的文件 → 直接沿用它的识别结果。"""
+        with self._ilock:
+            res = self._run_cache.get(h)
+        if res is None:
+            for cp, text, method, conf, note in self._dup_src.get(st.st_size, ()):
+                if cp == p or not os.path.exists(cp):
+                    continue
+                try:
+                    if _file_hash(cp) == h:
+                        res = extractors.Result(text or "", method, conf, note)
+                        break
+                except OSError:
+                    continue
+        if res is None:
+            return None
+        note = res.note or ""
+        return extractors.Result(res.text, res.method, res.conf,
+                                 (note + "；" if note else "") + self.REUSED)
 
     METHOD_NAMES = {"text": "读取文字", "ocr": "OCR 识别", "mixed": "文字 + OCR", "name": "只索引名称", "error": "读取失败"}
 
@@ -229,6 +271,8 @@ class Indexer:
         how = self.METHOD_NAMES.get(method, method)
         if extractors.SKIP_NOTE in note:
             how = "跳过 OCR（名称已说明内容）"
+        elif self.REUSED in note:
+            how = "沿用相同文件的识别结果"
         item = {"name": os.path.basename(p), "path": p, "method": method,
                 "how": how, "chars": n, "note": note,
                 "secs": round(time.time() - t_start, 1) if t_start else None, "time": time.strftime("%H:%M:%S")}
@@ -239,6 +283,8 @@ class Indexer:
             st["text"] += 1
         if note and extractors.SKIP_NOTE in note or "未做 OCR" in note:
             st["ocr_skipped"] += 1
+        elif self.REUSED in note:
+            st["ocr_reused"] += 1
         st["chars"] += n
         with self._ilock:
             self._current.pop(p, None)
@@ -288,8 +334,9 @@ class Indexer:
                 extractors.OCR_HOOK = None
                 if win_low:
                     _win_process_priority(False)
-                _log.info("索引%s：用时 %.0f 秒，CPU 档位 %s，限速等待 %.0f 秒，%s", "（全部重读）" if force else "",
-                          time.time() - t0, level, self.gov.waited, dict(self.stats))
+                _log.info("索引%s：用时 %.0f 秒，CPU 档位 %s，限速等待 %.0f 秒，识别方式 %s %s，%s", "（全部重读）" if force else "",
+                          time.time() - t0, level, self.gov.waited, extractors.ocr_engine_name(), dict(extractors.STATS),
+                          dict(self.stats))
 
     def _run(self, force):
         self._stop.clear()
@@ -390,6 +437,19 @@ class Indexer:
         total = len(todo)
         if not total:
             return
+        self._run_cache, self._dup_src = {}, {}
+        sizes = {st.st_size for p, st, _o in todo
+                 if os.path.splitext(p)[1].lower() in (extractors.IMAGE_EXT | extractors.PDF_EXT)}
+        if sizes and self.db is not None:
+            try:
+                rows = [r for r in self.db.conn.execute(
+                    "SELECT id, path, size FROM files WHERE method IN ('ocr','mixed')") if r[2] in sizes]
+                for r in rows[:5000]:
+                    full = self.db.conn.execute("SELECT path, unz(content), method, ocr_conf, note FROM files WHERE id=?",
+                                                (r[0],)).fetchone()
+                    self._dup_src.setdefault(r[2], []).append(tuple(full))
+            except Exception:
+                self._dup_src = {}
         workers, threads, _target = cpu_plan(self.settings)
         extractors.OCR_THREADS = threads
         level = self.settings.get("cpu_level", "balanced")
@@ -459,7 +519,7 @@ class Indexer:
     def process_paths(self, paths):
         """新建 / 修改 / 删除 / 改名的路径 → 更新对应记录。返回统计。"""
         stats = {"new": 0, "updated": 0, "removed": 0, "errors": 0, "unchanged": 0,
-                      "name_only": 0, "text": 0, "ocr": 0, "ocr_skipped": 0, "chars": 0}
+                      "name_only": 0, "text": 0, "ocr": 0, "ocr_skipped": 0, "ocr_reused": 0, "chars": 0}
         with INDEX_LOCK:
             f = self.filters()
             for p in dict.fromkeys(os.path.normpath(x) for x in paths):
@@ -632,6 +692,15 @@ SPEED = SmartSpeed()
 def worker_count(settings):
     """同时读取 / 识别的文件数（见 cpu_plan）。"""
     return cpu_plan(settings)[0]
+
+
+def _file_hash(path):
+    import hashlib
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
 
 
 def _win_process_priority(low):

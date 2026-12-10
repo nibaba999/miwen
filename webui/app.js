@@ -939,14 +939,14 @@ function breakdownHtml(x) {
     ["待读取", x.phase === "scan" ? "统计中" : fmtNum(left), "还没读的文件", ""],
     ["读出文字", fmtNum(s.text), "Word、Excel、PDF 等", ""],
     ["OCR 识别", fmtNum(s.ocr), "图片和扫描件", ""],
-    ["跳过 OCR", fmtNum(s.ocr_skipped), "名称已说明内容", "muted"],
+    ["跳过 OCR", fmtNum((s.ocr_skipped || 0) + (s.ocr_reused || 0)), s.ocr_reused ? `名称已说明 / ${fmtNum(s.ocr_reused)} 个重复图片` : "名称已说明内容", "muted"],
     ["只索引名称", fmtNum(s.name_only), "视频、压缩包等", "muted"],
     ["没变化", fmtNum(s.unchanged), "不用重新读", "muted"],
   ];
   const sp = x.speed || {};
   const slow = sp.now && sp.level && sp.now !== sp.level;
   return `<div class="ix-chars">本轮已读出 <b>${fmtChars(s.chars)}</b>
-      <span class="muted small">· 速度：${SPEED_NAMES[sp.now] || "均衡"}${slow ? "（你正在用电脑或在用电池，已自动放慢）" : ""}${sp.engine === "vision" ? " · 文字识别：系统自带" : ""}</span></div>
+      <span class="muted small">· 速度：${SPEED_NAMES[sp.now] || "均衡"}${slow ? "（你正在用电脑或在用电池，已自动放慢）" : ""}${{ combo: " · 文字识别：组合（系统 + 内置）", system: " · 文字识别：系统自带" }[sp.engine] || ""}</span></div>
     <div class="ix-tiles">${tiles.map(([t, n, d, c]) => `<div class="ix-tile ${c}"><b>${n}</b><span>${t}</span><small>${d}</small></div>`).join("")}</div>`;
 }
 
@@ -1154,9 +1154,7 @@ function setGeneral(body) {
       <label class="radio-line"><input type="radio" name="ocr_mode" value="all" ${S.cfg.ocr_mode === "all" ? "checked" : ""}>
         <span><b>全部识别</b><small>所有图片和扫描件都做 OCR，图片里的每个字都能搜到，但慢得多。从“智能”改成这个后，以前跳过的会自动补做</small></span></label>
       <small class="muted" style="display:block;margin-top:6px">有文字的 PDF（不是扫描件）直接读取文字，从来不做 OCR。</small>
-      ${S.st.vision ? `<div class="row" style="margin-top:10px;gap:8px"><span class="small">识别引擎</span><select data-k="ocr_engine">
-        <option value="auto" ${(S.cfg.ocr_engine || "auto") === "auto" ? "selected" : ""}>Mac 系统自带（推荐，快约 7 倍、几乎不占 CPU）</option>
-        <option value="builtin" ${S.cfg.ocr_engine === "builtin" ? "selected" : ""}>觅文内置 OCR</option></select></div>` : ""}
+      ${ocrEngineHtml()}
     </div></div>
     <div class="card" id="storageCard"><div class="card-h"><h3>索引存储</h3></div><div class="card-b"><span class="muted small">正在读取…</span></div></div>
     <div class="card"><div class="card-h"><h3>索引与识别</h3></div><div class="card-b">${GENERAL.filter((f) => f[1] === "bool").map((f) => fieldHtml(f)).join("")}</div></div>
@@ -1173,6 +1171,7 @@ function setGeneral(body) {
   };
   $("#diagLogs").onclick = () => api("open_logs");
   $$('input[name="ocr_mode"]', body).forEach((r) => (r.onchange = () => { S.cfg.ocr_mode = r.value; markDirty(); }));
+  $$('input[name="ocr_engine"]', body).forEach((r) => (r.onchange = () => { S.cfg.ocr_engine = r.value; markDirty(); }));
   $$('input[name="cpu_level"]', body).forEach((r) => (r.onchange = () => {
     S.cfg.cpu_level = r.value;
     $$(".cpu-opt", body).forEach((l) => l.classList.toggle("on", l.contains(r)));
@@ -1180,6 +1179,26 @@ function setGeneral(body) {
   }));
   renderStorage();
   renderUpdate();
+}
+
+// ---------- 识别引擎：组合 / 只用系统 / 只用内置 ----------
+const OCR_ENGINES = [
+  ["auto", "组合识别（推荐）", "系统自带的先认，又快又省 CPU；没把握的那几行再用内置 OCR 认一遍，取更好的。速度接近系统自带，准确度不低于内置 OCR"],
+  ["system", "只用系统自带", "最快、最省 CPU。很模糊、很小的字可能认不出来或认错"],
+  ["builtin", "只用内置 OCR", "觅文自带的识别（RapidOCR），中文准确度好，但最费 CPU、最慢"],
+];
+
+function ocrEngineHtml() {
+  const so = S.st.sysocr || {};
+  const sysName = so.name === "vision" ? "Mac 的“实况文本”识别（Vision）" : so.name === "windows" ? "Windows 自带的文字识别" : "系统自带的文字识别";
+  const cur = S.cfg.ocr_engine || "auto";
+  const head = `<div class="small" style="margin:12px 0 4px"><b>识别引擎</b></div>`;
+  if (!so.ok) {
+    const how = S.st.platform === "win" ? `<br>安装方法：Windows 设置 → 时间和语言 → 语言和区域 → 中文（简体）右边的“…” → 语言选项 → 找到“光学字符识别”点“下载”（Windows 10 在“语言”→ 中文 → 选项里）。装好后重新打开觅文，就可以选组合识别了。` : "";
+    return `${head}<small class="muted" style="display:block">现在只能用内置 OCR：${esc(so.why || "系统自带的文字识别不可用")}。${how}</small>`;
+  }
+  return `${head}<small class="muted" style="display:block;margin-bottom:4px">系统自带：${sysName}</small>
+    ${OCR_ENGINES.map(([k, t, d]) => `<label class="radio-line"><input type="radio" name="ocr_engine" value="${k}" ${cur === k ? "checked" : ""}><span><b>${t}</b><small>${d}</small></span></label>`).join("")}`;
 }
 
 // ---------- 在线更新 ----------

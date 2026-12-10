@@ -9,7 +9,7 @@
 ![OCR](https://img.shields.io/badge/OCR-100%25%20%E6%9C%AC%E5%9C%B0-00a870)
 ![许可证](https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-AGPL--3.0-f5a623)
 ![Python](https://img.shields.io/badge/Python-3.11-3776ab?logo=python&logoColor=white)
-![测试](https://img.shields.io/badge/%E8%87%AA%E5%8A%A8%E5%8C%96%E6%B5%8B%E8%AF%95-407%20%E9%A1%B9%E5%85%A8%E7%BB%BF-7b4dff)
+![测试](https://img.shields.io/badge/%E8%87%AA%E5%8A%A8%E5%8C%96%E6%B5%8B%E8%AF%95-422%20%E9%A1%B9%E5%85%A8%E7%BB%BF-7b4dff)
 
 <h3>你的文件，你一喊它就到。</h3>
 
@@ -48,7 +48,7 @@
 | 📋 | **AI 提取信息** | 搜到一堆合同？让 AI 读一遍，“甲方、金额、到期日”整理成一张表，直接存 Excel |
 | 🧺 | **材料篮** | 东搜一个西搜一个，攒齐了一键复制到新文件夹，附赠 Excel 清单 |
 | 🗂 | **AI 整理** | 给 `IMG_2031.jpg` 起个人话标题，顺手认出类型、人名、日期，修正 OCR 错字 |
-| 🪶 | **不拖卡电脑** | 建索引默认最多占约 20% 的 CPU（硬上限），你一动键盘鼠标或拔掉电源就自动降到约 8%；Mac 用系统自带的文字识别，快约 7 倍、几乎不占 CPU |
+| 🪶 | **不拖卡电脑** | 建索引默认最多占约 20% 的 CPU（硬上限），你一动键盘鼠标或拔掉电源就自动降到约 8%；OCR 用“组合识别”：系统自带的文字识别先认（Windows / Mac 都支持），没把握的几行再用内置 OCR 补认，CPU 只要原来的约 1/5 |
 | 📄 | **PDF 标页码** | 搜到 PDF 里的内容，直接告诉你在第几页 |
 | 🧹 | **找重复文件** | 找出内容完全一样的副本，看看能省多少空间；只列出来，不删任何文件 |
 | 👀 | **实时监控** | 新建、改名、删除文件，几秒内索引就跟上；关掉窗口也在后台盯着（托盘 / 程序坞） |
@@ -189,7 +189,7 @@ voidtools 的 Everything 让无数人第一次知道：找文件原来可以**�
 **我的几点体会：**
 
 1. 🗣 **会把问题说清楚，就能做出工具。** 我发现真正难的是想清楚“我到底要什么”，而不是语法。
-2. ✅ **测试是安全带。** AI 写得快，也会写错；有 407 项测试兜底，我每次大改都敢下手。
+2. ✅ **测试是安全带。** AI 写得快，也会写错；有 422 项测试兜底，我每次大改都敢下手。
 3. 📂 **一定要用真文件试。** 测试全绿不代表真好用：一份旧版 .doc 读出一堆乱码，就是我拿自己的真实文件试出来的，后来才有了觅文自己的 Word 97 解析器。
 4. 📏 **用数字说话。** “感觉有点大”变成“35MB → 3.2MB”，“感觉有点慢”变成“105 毫秒”，AI 才知道往哪儿优化，我也才知道它到底改好了没有。
 5. 🧑‍✈️ **方向盘在人手里。** AI 负责写，我负责判断“这是不是我要的”。
@@ -216,7 +216,7 @@ python3.11 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python app.py                  # 运行桌面版
 python devserver.py            # 或在浏览器里打开界面：http://127.0.0.1:8765/
-python tests/run_tests.py      # 407 项全功能自动化测试（用本地假 AI 服务器，不碰真实服务）
+python tests/run_tests.py      # 422 项全功能自动化测试（用本地假 AI 服务器，不碰真实服务）
 ```
 
 每次推送到 `main`，GitHub Actions 会在 Windows、Apple 芯片 Mac、Intel 芯片 Mac 上跑完测试并编译安装包；推送 `v*` 标签时自动发布到 Releases。
@@ -231,7 +231,8 @@ python tests/run_tests.py      # 407 项全功能自动化测试（用本地假 
 | `agent.py` / `cli.py` | 给 AI 助手用的只读命令行和 MCP 服务 |
 | `skills/miwen/` | 通用 Skill（SKILL.md） |
 | `indexer.py` | 扫描文件夹、并行读取 / OCR、增量更新 |
-| `extractors.py` | 各种格式取文字、本地 OCR（Mac 用系统 Vision）、按名称跳过 OCR、Word 97 解析 |
+| `extractors.py` | 各种格式取文字、本地 OCR（组合识别）、按名称跳过 OCR、Word 97 解析 |
+| `sysocr.py` | 调用系统自带的文字识别（Windows.Media.Ocr / Mac Vision） |
 | `pinyin.py` / `pinyin_table.txt` | 拼音搜索 |
 | `dupes.py` | 查找重复文件（只读） |
 | `diag.py` | 问题日志和“导出问题报告” |
@@ -266,6 +267,7 @@ python tests/run_tests.py      # 407 项全功能自动化测试（用本地假 
 | [GitHub Actions](https://github.com/features/actions) · [Shields.io](https://shields.io/) | GitHub Actions：每次推送自动跑测试、编译三个平台的安装包；Shields.io：生成 README 顶部的徽章 |
 | [pypinyin](https://github.com/mozillazg/python-pinyin) | 拼音搜索用的汉字拼音表由它的数据生成 |
 | [PyObjC](https://github.com/ronaldoussoren/pyobjc) | 在 Mac 上调用系统自带的文字识别（Vision） |
+| [PyWinRT](https://github.com/pywinrt/pywinrt) | 在 Windows 上调用系统自带的文字识别（Windows.Media.Ocr） |
 | [Claude Code](https://claude.com/claude-code) | 陪我 vibe coding 的 AI 编程搭档 |
 
 我也感谢 DeepSeek、通义千问、Kimi、智谱、Ollama 等模型服务，让“一句话找文件”有了可选的大脑。

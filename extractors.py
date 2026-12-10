@@ -62,7 +62,7 @@ VERSION = 3
 _tls = threading.local()
 OCR_THREADS = 0          # 每个引擎用的 CPU 线程数；0 = 自动（最多 2 个，不占满整台电脑）
 OCR_HOOK = None          # 建索引时设为 CPU 限速器：每次 OCR 前先看看 CPU 是否超额
-OCR_ENGINE = "auto"      # auto：Mac 用系统自带的文字识别（快 7 倍、省 CPU），其他系统用内置 OCR；builtin：总用内置 OCR
+OCR_ENGINE = "auto"      # auto：组合识别（系统自带 + 内置补认）；system：只用系统自带；builtin：只用内置 OCR
 
 # PDF 库（PyMuPDF）不是线程安全的：打开、取文字、渲染页面都要排队；OCR 本身可以并行
 FITZ_LOCK = threading.RLock()
@@ -100,57 +100,158 @@ def _shrink(img, max_side):
     return cv2.resize(img, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
 
 
-_vision_ok = None
+import sysocr  # noqa: E402
+
+# OCR_ENGINE：auto = 组合识别（系统自带的先认，没把握的行再用内置 OCR 补，推荐）；
+#             system = 只用系统自带；builtin = 只用内置 OCR
+WEAK = 0.85              # 一行的“把握分”低于这个，就让内置 OCR 再认一遍
+STATS = {"system_lines": 0, "fixed_lines": 0, "rechecked_lines": 0, "builtin_full": 0, "found_missing": 0}
+_stats_lock = threading.Lock()
+
+
+def _count(k, n=1):
+    with _stats_lock:
+        STATS[k] += n
 
 
 def vision_available():
-    """Mac 系统自带的文字识别（Vision，用神经网络引擎 / 显卡，几乎不占 CPU）能不能用。"""
-    global _vision_ok
-    if _vision_ok is None:
-        _vision_ok = False
-        if sys.platform == "darwin":
-            try:
-                import Vision  # noqa: F401
-                _vision_ok = True
-            except Exception:
-                pass
-    return _vision_ok
+    """系统自带的文字识别能不能用（Mac：Vision；Windows：Windows.Media.Ocr 中文）。"""
+    return sysocr.available()
 
 
 def ocr_engine_name():
-    return "vision" if OCR_ENGINE != "builtin" and vision_available() else "builtin"
+    """实际使用的识别方式：combo / system / builtin。"""
+    if OCR_ENGINE == "builtin" or not sysocr.available():
+        return "builtin"
+    return "system" if OCR_ENGINE == "system" else "combo"
 
 
-def _vision_ocr(img):
-    """用 Mac 自带的 Vision 识别，返回和内置 OCR 一样的格式：[(四个角坐标, 文字, 置信度), ...]。"""
-    import cv2
-    import Vision
-    from Foundation import NSData
-    ok, buf = cv2.imencode(".png", img)
-    if not ok:
-        raise RuntimeError("图片编码失败")
-    b = buf.tobytes()
-    h, w = img.shape[:2]
-    handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(NSData.dataWithBytes_length_(b, len(b)), None)
-    req = Vision.VNRecognizeTextRequest.alloc().init()
-    req.setRecognitionLanguages_(["zh-Hans", "zh-Hant", "en-US"])
-    req.setRecognitionLevel_(0)              # 准确模式
-    req.setUsesLanguageCorrection_(True)
-    ok, err = handler.performRequests_error_([req], None)
-    if not ok:
-        raise RuntimeError(str(err))
+_COMMON = None
+
+
+def _common_chars():
+    """常用汉字（GB2312 一级字库，3755 个）和中文标点。"""
+    global _COMMON
+    if _COMMON is None:
+        cs = set()
+        for hi in range(0xB0, 0xD8):
+            for lo in range(0xA1, 0xFF):
+                try:
+                    cs.add(bytes([hi, lo]).decode("gb2312"))
+                except UnicodeDecodeError:
+                    pass
+        cs.update("，。、：；？！“”‘’（）《》【】—…·％￥〔〕「」『』〈〉～")
+        # 常见符号：① ② …、箭头、¥ × ÷ ± ° ℃ 等
+        cs.update(chr(c) for c in list(range(0x2460, 0x24FF)) + list(range(0x2190, 0x21FF)) + list(range(0x00A0, 0x0100))
+                  + list(range(0x2100, 0x2150)) + list(range(0x2160, 0x2180)) + list(range(0x3220, 0x3250)))
+        _COMMON = cs
+    return _COMMON
+
+
+def line_quality(text, box=None, conf=None):
+    """一行识别结果的“把握分”（0～1）：
+    - 常用字、英文、数字、标点占多少（认错的字往往是生僻字或怪符号）；
+    - 引擎给的置信度（Windows 不给，就只看文字本身）；
+    - 这一行有多宽、认出了几个字（框很宽、字很少，多半漏了字）。"""
+    t = "".join((text or "").split())
+    if not t:
+        return 0.0
+    common = _common_chars()
+    good = sum(1 for c in t if (c.isascii() and c.isprintable()) or c in common)
+    q = (good / len(t)) ** 2                  # 平方：一行里只要有一个怪字，分数就明显下降
+    if conf is not None:
+        q *= min(1.0, float(conf) / 0.8)
+    if box is not None:
+        xs = [p[0] for p in box]
+        ys = [p[1] for p in box]
+        w, h = max(xs) - min(xs), max(ys) - min(ys)
+        cjk = sum(1 for c in t if "\u4e00" <= c <= "\u9fff")
+        if h > 4 and cjk >= len(t) * 0.6 and w > h * 3 and len(t) < w / (h * 1.15) * 0.5:
+            q *= 0.7
+    return q
+
+
+def _bounds(box):
+    xs = [p[0] for p in box]
+    ys = [p[1] for p in box]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _builtin_lines(img):
+    """内置 OCR 整张认（不做方向判断：办公文件基本都是正的，省一点 CPU）。"""
+    res, _ = get_ocr()(img, use_cls=False)
+    return [(box, text, float(score)) for box, text, score in (res or [])]
+
+
+def _rec_boxes(img, boxes):
+    """只把这几行裁出来交给内置 OCR 认，不用整张重认（一行约 0.03～0.1 秒，整张要几秒）。"""
+    H, W = img.shape[:2]
+    crops, keep = [], []
+    for i, box in enumerate(boxes):
+        x0, y0, x1, y1 = (int(round(v)) for v in _bounds(box))
+        h = max(1, y1 - y0)
+        py, px = max(2, int(h * 0.15)), max(2, int(h * 0.3))
+        c = img[max(0, y0 - py):min(H, y1 + py), max(0, x0 - px):min(W, x1 + px)]
+        if c.size and c.shape[0] >= 4 and c.shape[1] >= 4:
+            crops.append(c)
+            keep.append(i)
+    out = [("", 0.0)] * len(boxes)
+    if not crops:
+        return out
+    eng = get_ocr()
+    try:
+        rec, _ = eng.text_rec(crops)
+        res = [(r[0], float(r[1])) for r in rec]
+    except Exception:
+        res = []
+        for c in crops:
+            r, _ = eng(c, use_det=False, use_cls=False)
+            res.append((r[0][0], float(r[0][1])) if r else ("", 0.0))
+    for i, r in zip(keep, res):
+        out[i] = r
+    return out
+
+
+def _covered(box, boxes):
+    """box 的中心是否落在已有的某一行里。"""
+    x0, y0, x1, y1 = _bounds(box)
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    for b in boxes:
+        a0, b0, a1, b1 = _bounds(b)
+        pad = (b1 - b0) * 0.3
+        if a0 - pad <= cx <= a1 + pad and b0 - pad <= cy <= b1 + pad:
+            return True
+    return False
+
+
+def _combo(img, sys_lines):
+    """组合识别：系统自带的结果为主，没把握的行用内置 OCR 补认，取更好的那个；
+    看起来漏了字时，再用内置 OCR 找一遍文字位置，把漏掉的行补上。"""
     out = []
-    for r in req.results() or []:
-        cands = r.topCandidates_(1)
-        if not cands:
-            continue
-        c = cands[0]
-        bb = r.boundingBox()                  # 0～1 的比例，原点在左下角
-        x0, x1 = bb.origin.x * w, (bb.origin.x + bb.size.width) * w
-        yt, yb = (1 - bb.origin.y - bb.size.height) * h, (1 - bb.origin.y) * h
-        # Vision 的置信度很粗（常见 0.3 / 0.5 / 1.0），0.5 也多半是对的：换算到和内置 OCR 相近的范围
-        conf = 0.6 + 0.4 * float(c.confidence())
-        out.append(([[x0, yt], [x1, yt], [x1, yb], [x0, yb]], str(c.string()), conf))
+    weak = []
+    for i, (b, t, c) in enumerate(sys_lines):
+        q = line_quality(t, b, c)
+        out.append((b, t, c if c is not None else q))
+        if q < WEAK:
+            weak.append(i)
+    _count("system_lines", len(sys_lines))
+    if weak:
+        _count("rechecked_lines", len(weak))
+        for i, (t2, s2) in zip(weak, _rec_boxes(img, [sys_lines[i][0] for i in weak])):
+            b, t, c = sys_lines[i]
+            if line_quality(t2, b, s2) > line_quality(t, b, c):
+                out[i] = (b, t2, s2)
+                _count("fixed_lines")
+    # 认出的字很少、或者没把握的行很多：可能有整行漏掉了 → 内置 OCR 找一遍文字位置（只找位置，很快）
+    total = sum(len(t) for _, t, _ in out)
+    if total < 8 or len(weak) > len(out) * 0.3:
+        boxes = get_ocr()(img, use_cls=False, use_rec=False)[0] or []
+        missing = [bx for bx in boxes if not _covered(bx, [o[0] for o in out])]
+        if missing:
+            for bx, (t2, s2) in zip(missing, _rec_boxes(img, missing)):
+                if t2.strip() and s2 >= 0.5:
+                    out.append((bx, t2, s2))
+                    _count("found_missing")
     return out
 
 
@@ -159,17 +260,24 @@ def ocr_array(img, max_side=1600):
     if OCR_HOOK is not None:
         OCR_HOOK()
     img = _shrink(img, max_side)
+    how = ocr_engine_name()
     result = None
-    if ocr_engine_name() == "vision":
+    if how != "builtin":
         try:
-            result = _vision_ocr(img)
+            sys_lines = sysocr.recognize(img)
         except Exception:
-            result = None                     # 系统识别出错：改用内置 OCR
-        # 系统识别对很模糊、很小的字不敏感；一个字都没认出来时，再用内置 OCR 补一次
-        if not result:
-            result = None
+            sys_lines = None                  # 系统识别出错：改用内置 OCR
+        if sys_lines:
+            result = sys_lines if how == "system" else _combo(img, sys_lines)
+            if how == "system":
+                result = [(b, t, c if c is not None else line_quality(t, b)) for b, t, c in result]
+        elif sys_lines is not None and how == "system":
+            result = []
     if result is None:
-        result, _ = get_ocr()(img)
+        # 只用内置；或者系统一个字都没认出来（很模糊、很小的字它不敏感）：内置 OCR 整张认。
+        # 没有字的照片，内置 OCR 只做“找文字位置”这一步，很快。
+        result = _builtin_lines(img)
+        _count("builtin_full")
     if not result:
         return "", 0.0
     # 按行排序：先按纵坐标分组，再按横坐标
@@ -591,6 +699,17 @@ def _fitz():
 PAGE_SEP = "\u2029"     # PDF 每页之间放一个看不见的分页符：搜索结果据此显示“第 N 页”
 
 
+def _render(page, dpi):
+    """把 PDF 的一页渲染成 BGR 图片（PDF 库不是线程安全的，要排队）。"""
+    import numpy as np
+    with FITZ_LOCK:
+        pix = page.get_pixmap(dpi=dpi)
+        img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+        if pix.n == 4:
+            img = img[:, :, :3]
+        return img[:, :, ::-1].copy()  # RGB → BGR（复制后与 PDF 库无关，可以并行识别）
+
+
 def _read_pdf(path, settings):
     fitz = _fitz()
     import numpy as np
@@ -620,13 +739,13 @@ def _read_pdf(path, settings):
                 if skip_label is not None:
                     skipped += 1
                 continue
-            with FITZ_LOCK:
-                pix = page.get_pixmap(dpi=dpi)
-                img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
-                if pix.n == 4:
-                    img = img[:, :, :3]
-                img = img[:, :, ::-1].copy()  # RGB → BGR（复制后与 PDF 库无关，可以并行识别）
-            o, c = ocr_array(img, max_side=2200)
+            low = min(dpi, 150)
+            o, c = ocr_array(_render(page, low), max_side=2200)
+            # 低清晰度认得没把握（字多但置信度低）→ 用设置的清晰度重认一次，取更好的
+            if dpi > low and o and c < float(settings.get("low_conf", 0.85)):
+                o2, c2 = ocr_array(_render(page, dpi), max_side=2200)
+                if c2 > c:
+                    o, c = o2, c2
             ocr_pages += 1
             if o:
                 parts.append("【第%d页·识别】\n%s" % (i + 1, o))

@@ -77,7 +77,10 @@ def system_info(extra=None):
     }
     try:
         import extractors
-        info["文字识别"] = "系统自带（Vision）" if extractors.ocr_engine_name() == "vision" else "内置 OCR"
+        import sysocr
+        info["文字识别"] = {"combo": "组合识别", "system": "只用系统自带", "builtin": "只用内置 OCR"}[extractors.ocr_engine_name()]
+        info["系统文字识别"] = sysocr.name() or ("不可用：" + sysocr.why_unavailable())
+        info["识别统计"] = dict(extractors.STATS)
     except Exception:
         pass
     info.update(extra or {})

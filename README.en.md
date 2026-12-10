@@ -9,7 +9,7 @@
 ![OCR](https://img.shields.io/badge/OCR-100%25%20offline-00a870)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-f5a623)
 ![Python](https://img.shields.io/badge/Python-3.11-3776ab?logo=python&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-407%20passing-7b4dff)
+![Tests](https://img.shields.io/badge/tests-422%20passing-7b4dff)
 
 <h3>Your files come when you call them.</h3>
 
@@ -50,7 +50,7 @@ and even text in phone photos and scanned pages. Everything happens on your mach
 | 📋 | **AI extraction** | Found a pile of contracts? Let AI read them and turn “party, amount, due date” into a table you can save to Excel |
 | 🧺 | **Collection basket** | Gather files from all over, then copy them to one folder in a click, with an Excel list included |
 | 🗂 | **AI tidy-up** | Turns `IMG_2031.jpg` into a human-readable title; spots document type, people and dates; fixes OCR typos |
-| 🪶 | **Stays out of your way** | Indexing is hard-capped at about 20% CPU by default and drops to about 8% while you use the keyboard or mouse, or run on battery. On Mac it uses the built-in Vision text recognition: about 7× faster with almost no CPU |
+| 🪶 | **Stays out of your way** | Indexing is hard-capped at about 20% CPU by default and drops to about 8% while you use the keyboard or mouse, or run on battery. OCR runs in "combined" mode: the system's own text recognition (Windows or Mac) reads first, and the built-in OCR re-reads only the lines it is unsure about, using about 1/5 of the CPU |
 | 🔤 | **Pinyin search** | Type `htz` or `hetong` to find “合同章” |
 | 🧠 | **Skips needless OCR** | Images whose file or folder name already says what they are (e.g. `2024 Sports Day/IMG_3307.jpg`) are found by name, not OCR'd |
 | 📄 | **PDF page numbers** | Hits inside a PDF show which page they are on |
@@ -187,7 +187,7 @@ MiWen is my **vibe coding** experiment. I didn't write the code line by line. I 
 **What I learned:**
 
 1. 🗣 **If you can describe the problem, you can build the tool.** I found the hard part is knowing what you want, not the syntax.
-2. ✅ **Tests are the seatbelt.** AI writes fast and sometimes wrong. With 407 tests behind me, big changes stopped being scary.
+2. ✅ **Tests are the seatbelt.** AI writes fast and sometimes wrong. With 422 tests behind me, big changes stopped being scary.
 3. 📂 **Try it on real files.** Green tests don't mean it works in practice. An old .doc that came out as garbage only turned up when I tried my own real files, and that's why MiWen now has its own Word 97 parser.
 4. 📏 **Talk in numbers.** “Feels big” became “35 MB → 3.2 MB”; “feels slow” became “105 ms”. Numbers tell the AI where to optimize, and tell me whether it actually got better.
 5. 🧑‍✈️ **I keep the steering wheel.** The AI writes the code; I decide whether it's what I actually wanted.
@@ -214,7 +214,7 @@ python3.11 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python app.py                  # desktop app
 python devserver.py            # or open the UI in a browser: http://127.0.0.1:8765/
-python tests/run_tests.py      # 407 end-to-end tests (uses a local fake AI server, never real services)
+python tests/run_tests.py      # 422 end-to-end tests (uses a local fake AI server, never real services)
 ```
 
 Every push to `main` makes GitHub Actions test and build on Windows, Apple-silicon macOS and Intel macOS. Pushing a `v*` tag publishes a Release.
@@ -229,6 +229,7 @@ MiWen runs on the open-source projects and services below, and I'm genuinely gra
 | [RapidOCR](https://github.com/RapidAI/RapidOCR) | Local OCR for photos and scans (models from [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)) |
 | [pypinyin](https://github.com/mozillazg/python-pinyin) | Source data for the pinyin table used by pinyin search |
 | [PyObjC](https://github.com/ronaldoussoren/pyobjc) | Calls macOS Vision text recognition |
+| [PyWinRT](https://github.com/pywinrt/pywinrt) | Calls Windows text recognition (Windows.Media.Ocr) |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime) | Runs the OCR models on your CPU |
 | [PyMuPDF](https://github.com/pymupdf/PyMuPDF) ([MuPDF](https://mupdf.com/)) | Reads PDF text and renders scanned pages |
 | [python-docx](https://github.com/python-openxml/python-docx) · [python-pptx](https://github.com/scanny/python-pptx) | Reads Word and PowerPoint |

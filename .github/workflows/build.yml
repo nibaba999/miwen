@@ -58,11 +58,18 @@ jobs:
         timeout-minutes: 20
         run: python tests/run_tests.py
 
+      # 系统自带文字识别（Windows.Media.Ocr / Mac Vision）的自检：三种识别方式各认一张样张，结果打印在日志里。
+      # GitHub 的 Windows 机器只装了英文识别组件（装中文组件会卡住），所以在那里用英文样张验证整条流程。
+      - name: 系统文字识别自检
+        continue-on-error: true
+        timeout-minutes: 5
+        run: python tests/sysocr_check.py
+
       - name: 编译（Windows）
         if: runner.os == 'Windows'
         run: >
           pyinstaller --noconfirm --clean --windowed --name MiWen
-          --collect-all rapidocr_onnxruntime
+          --collect-all rapidocr_onnxruntime --collect-all winrt
           --hidden-import win32com.client --hidden-import pythoncom
           --hidden-import anthropic --hidden-import olefile --collect-submodules watchdog
           --collect-all webview --collect-all clr_loader --hidden-import clr
