@@ -11,7 +11,8 @@ DEFAULTS = {
     "index_all_names": True,     # 像 Everything 一样索引所有文件和文件夹的名称
     "ocr_enabled": True,
     "max_ocr_pages": 30,         # 每个扫描版 PDF 最多识别多少页
-    "read_workers": 0,           # 同时读取 / 识别的文件数，0 = 按 CPU 核心数自动
+    "cpu_level": "balanced",     # 建索引占用多少 CPU：light 省力 / balanced 均衡 / fast 全速
+    "read_workers": 0,           # 同时读取 / 识别的文件数，0 = 按“CPU 占用”自动
     "ocr_dpi": 200,
     "min_image_bytes": 15000,    # 小于此大小的图片（图标等）不识别
     "low_conf": 0.85,            # OCR 置信度低于此值 → 标记“需复核”

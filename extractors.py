@@ -60,7 +60,7 @@ VERSION = 3
 # 建索引时多个线程同时读取文件：每个线程各用一个 OCR 引擎（引擎内部不是线程安全的），
 # 并按线程数分配 CPU 核心，避免互相抢占。
 _tls = threading.local()
-OCR_THREADS = 0          # 每个引擎用的 CPU 线程数；0 = 由 ONNX Runtime 自己决定（单线程建索引时）
+OCR_THREADS = 0          # 每个引擎用的 CPU 线程数；0 = 自动（最多 2 个，不占满整台电脑）
 
 # PDF 库（PyMuPDF）不是线程安全的：打开、取文字、渲染页面都要排队；OCR 本身可以并行
 FITZ_LOCK = threading.RLock()
@@ -70,10 +70,20 @@ _OLD_OFFICE_LOCK = threading.Lock()
 
 def get_ocr():
     eng = getattr(_tls, "ocr", None)
-    if eng is None or getattr(_tls, "ocr_threads", None) != OCR_THREADS:
+    n = OCR_THREADS if OCR_THREADS > 0 else max(1, min(2, (os.cpu_count() or 2) // 2))
+    if eng is None or getattr(_tls, "ocr_threads", None) != n:
         from rapidocr_onnxruntime import RapidOCR
-        eng = RapidOCR(intra_op_num_threads=OCR_THREADS) if OCR_THREADS > 0 else RapidOCR()
-        _tls.ocr, _tls.ocr_threads = eng, OCR_THREADS
+        try:
+            import cv2
+            cv2.setNumThreads(n)      # 图片缩放等处理也别占满 CPU
+        except Exception:
+            pass
+        # inter_op 也限制为 1：否则 ONNX Runtime 会按 CPU 核心数再开一批线程
+        try:
+            eng = RapidOCR(intra_op_num_threads=n, inter_op_num_threads=1)
+        except TypeError:
+            eng = RapidOCR(intra_op_num_threads=n)
+        _tls.ocr, _tls.ocr_threads = eng, n
     return eng
 
 

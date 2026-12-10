@@ -1060,6 +1060,32 @@ def content_tests(tmp):
           and indexer._eta(2, 100, time.time() - 30) == "")
     check("同时读取的文件数：自动 / 手动", indexer.worker_count({"read_workers": 0}) >= 1
           and indexer.worker_count({"read_workers": 3}) == 3)
+    cpus = os.cpu_count() or 4
+    plans = {lv: indexer.cpu_plan({"cpu_level": lv}) for lv in ("light", "balanced", "fast")}
+    used = {lv: w * t for lv, (w, t, _) in plans.items()}
+    check("CPU 占用“省力”：只用 1 个核心，还会歇一歇", used["light"] == 1 and plans["light"][2] > 0)
+    check("CPU 占用“均衡”：最多用约四分之一的核心", 1 <= used["balanced"] <= max(1, cpus // 4) and plans["balanced"][2] > 0)
+    check("CPU 占用“全速”：至少留 1 个核心给别的程序", used["fast"] <= max(1, cpus - 1))
+    check("任何档位都不会把所有核心占满（以前会）", all(u < cpus for u in used.values()) or cpus == 1)
+    check("默认是“均衡”", config.DEFAULTS["cpu_level"] == "balanced"
+          and indexer.cpu_plan({}) == plans["balanced"])
+    check("OCR 线程数默认有上限（以前不设上限，会用满所有核心）",
+          extractors.OCR_THREADS == 0 and max(1, min(2, cpus // 2)) <= 2)
+    pri = []
+    if hasattr(os, "getpriority"):
+        before = os.getpriority(os.PRIO_PROCESS, 0)
+        indexer.set_low_priority(True)
+        pri = [before, os.getpriority(os.PRIO_PROCESS, 0)]
+    check("建索引时调低觅文的优先级", not pri or pri[1] >= max(pri[0], 10), pri)
+    t0 = time.time()
+    ix = indexer.Indexer(None, {})
+    ix._extract = lambda p_, st_, f_: (time.sleep(0.2), "ok")[1]
+    r = ix._extract_paced("x", None, None, 1.0)
+    check("“省力”档位：读完一个文件会歇一会儿", r == "ok" and time.time() - t0 >= 0.38)
+    ix._stop.set()
+    t0 = time.time()
+    ix._extract_paced("x", None, None, 1.0)
+    check("点“停止”时不用等歇完", time.time() - t0 < 0.35)
 
 
 def filter_watch_tests(tmp):

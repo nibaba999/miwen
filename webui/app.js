@@ -967,7 +967,7 @@ const GENERAL = [
   ["auto_update_minutes", "int", "定时全面检查（分钟）", "0 表示关闭。网络盘、U 盘靠它更新"],
   ["low_conf", "float", "OCR 把握低于多少标记“需复核”", "0～1，默认 0.85"],
   ["max_ocr_pages", "int", "扫描版 PDF 最多识别页数", ""],
-  ["read_workers", "int", "同时读取 / 识别的文件数", "0 表示自动（按 CPU 核心数）。电脑较卡时可改成 1"],
+  ["read_workers", "int", "同时读取 / 识别的文件数", "0 表示按上面的“CPU 占用”自动决定，一般不用改"],
   ["max_file_mb", "int", "超过多少 MB 只索引文件名", ""],
   ["display_limit", "int", "搜索结果最多显示条数", "总数照常统计"],
 ];
@@ -1021,12 +1021,28 @@ function bindFields(root, obj = S.cfg) {
   });
 }
 
+const CPU_LEVELS = [
+  ["light", "省力", "只用 1 个核心，干一会儿歇一会儿。电脑配置低、或者边建索引边干活时选它，最慢"],
+  ["balanced", "均衡（推荐）", "用大约四分之一的核心，平时基本感觉不到"],
+  ["fast", "全速", "除了留 1 个核心，其余全用上。适合下班后让它一口气建完"],
+];
+
 function setGeneral(body) {
   body.innerHTML = `<div class="stack" style="max-width:760px">
     <div class="card" id="updCard"><div class="card-h"><h3>版本与更新</h3></div><div class="card-b"><span class="muted small">正在读取…</span></div></div>
+    <div class="card"><div class="card-h"><h3>建索引时占用多少 CPU</h3></div><div class="card-b">
+      <div class="cpu-opts">${CPU_LEVELS.map(([k, t, d]) => `<label class="cpu-opt ${(S.cfg.cpu_level || "balanced") === k ? "on" : ""}">
+        <input type="radio" name="cpu_level" value="${k}" ${(S.cfg.cpu_level || "balanced") === k ? "checked" : ""}><b>${t}</b><small>${d}</small></label>`).join("")}</div>
+      <small class="muted" style="display:block;margin-top:8px">建索引时觅文会自动降低自己的优先级，你在用其他软件时先让给它们。搜索不受影响，永远是全速。</small>
+    </div></div>
     <div class="card" id="storageCard"><div class="card-h"><h3>索引存储</h3></div><div class="card-b"><span class="muted small">正在读取…</span></div></div>
     <div class="card"><div class="card-h"><h3>索引与识别</h3></div><div class="card-b">${GENERAL.filter((f) => f[1] === "bool").map((f) => fieldHtml(f)).join("")}</div></div>
     <div class="card"><div class="card-h"><h3>数值</h3></div><div class="card-b grid2">${GENERAL.filter((f) => f[1] !== "bool").map((f) => fieldHtml(f)).join("")}</div></div></div>`;
+  $$('input[name="cpu_level"]', body).forEach((r) => (r.onchange = () => {
+    S.cfg.cpu_level = r.value;
+    $$(".cpu-opt", body).forEach((l) => l.classList.toggle("on", l.contains(r)));
+    markDirty();
+  }));
   renderStorage();
   renderUpdate();
 }

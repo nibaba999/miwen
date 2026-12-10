@@ -430,3 +430,12 @@ svg.i.red { color: var(--red); } svg.i.green { color: var(--green); }
 .upd-notes p { margin: 4px 0; }
 .upd-notes ul { margin: 2px 0 2px 18px; padding: 0; }
 .upd-notes code { background: var(--line-2); border-radius: 4px; padding: 0 4px; font-size: 12px; }
+
+/* CPU 占用 */
+.cpu-opts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.cpu-opt { border: 1px solid var(--line-2); border-radius: 10px; padding: 10px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
+.cpu-opt input { display: none; }
+.cpu-opt b { font-size: 14px; }
+.cpu-opt small { color: var(--text-3, #888); font-size: 12px; line-height: 1.5; }
+.cpu-opt.on { border-color: var(--primary); background: var(--primary-soft, rgba(77,124,255,.08)); }
+@media (max-width: 720px) { .cpu-opts { grid-template-columns: 1fr; } }

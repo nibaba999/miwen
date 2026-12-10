@@ -188,6 +188,14 @@ class Indexer:
             stack.extend(sorted(subdirs, reverse=True))
 
     # ---------- 单个文件 ----------
+    def _extract_paced(self, p, st, f, pause):
+        """读一个文件，然后按“CPU 占用”设置歇一会儿，给别的程序留出 CPU。"""
+        t = time.time()
+        res = self._extract(p, st, f)
+        if pause > 0:
+            self._stop.wait(min(5.0, (time.time() - t) * pause))
+        return res
+
     def _extract(self, p, st, f):
         """读取一个文件的内容（可在多个线程里同时进行，不碰数据库）。返回 Result 或异常。"""
         s = self.settings
@@ -247,7 +255,14 @@ class Indexer:
     def run(self, force=False):
         """增量更新：只处理新增或修改过的文件；已删除的从索引移除。force=True 时重新读取全部内容。"""
         with INDEX_LOCK:
-            return self._run(force)
+            low = self.settings.get("cpu_level", "balanced") != "fast"
+            if low:
+                set_low_priority(True)
+            try:
+                return self._run(force)
+            finally:
+                if low:
+                    set_low_priority(False)
 
     def _run(self, force):
         self._stop.clear()
@@ -341,9 +356,8 @@ class Indexer:
         total = len(todo)
         if not total:
             return
-        workers = worker_count(self.settings)
-        cpus = os.cpu_count() or 4
-        extractors.OCR_THREADS = max(1, cpus // workers) if workers > 1 else 0
+        workers, threads, pause = cpu_plan(self.settings)
+        extractors.OCR_THREADS = threads
         t0 = last_commit = time.time()
         done = 0
         it = iter(todo)
@@ -353,7 +367,7 @@ class Indexer:
             def submit_next():
                 item = next(it, None)
                 if item is not None and not self._stop.is_set():
-                    running[ex.submit(self._extract, item[0], item[1], f)] = item
+                    running[ex.submit(self._extract_paced, item[0], item[1], f, pause)] = item
             for _ in range(workers * 2):           # 少量排队，保证线程一直有活干
                 submit_next()
             while running:
@@ -446,12 +460,48 @@ class Indexer:
         return stats
 
 
-def worker_count(settings):
-    """同时读取 / 识别的文件数。默认按 CPU 核心数：8 核 → 4 个，4 核 → 2 个；设置里可改。"""
+CPU_LEVELS = {
+    # 名称：(最多用几个 CPU 核心, 每读完一个文件歇多久（相对读取用时）)
+    "light": (lambda c: 1, 1.0),                              # 省力：1 个核心，干一半歇一半
+    "balanced": (lambda c: max(1, min(4, c // 4)), 0.3),       # 均衡：约四分之一的核心
+    "fast": (lambda c: max(1, c - 1), 0.0),                   # 全速：留 1 个核心给别的程序
+}
+
+
+def cpu_plan(settings):
+    """按“CPU 占用”设置算出：同时读几个文件、每个 OCR 用几个线程、每个文件后歇多久。
+    总线程数不超过预算，避免像以前那样把所有核心占满、电脑卡死。"""
+    cpus = os.cpu_count() or 4
+    budget_fn, pause = CPU_LEVELS.get(settings.get("cpu_level", "balanced"), CPU_LEVELS["balanced"])
+    budget = budget_fn(cpus)
     n = int(settings.get("read_workers", 0) or 0)
-    if n <= 0:
-        n = max(1, min(4, (os.cpu_count() or 2) // 2))
-    return n
+    workers = n if n > 0 else budget
+    threads = max(1, budget // workers)
+    return workers, threads, pause
+
+
+def worker_count(settings):
+    """同时读取 / 识别的文件数（见 cpu_plan）。"""
+    return cpu_plan(settings)[0]
+
+
+_nice_done = False
+
+
+def set_low_priority(on):
+    """建索引时把觅文的优先级调低：电脑忙的时候先让给你正在用的程序。"""
+    global _nice_done
+    try:
+        if sys.platform.startswith("win"):
+            import ctypes
+            k = ctypes.windll.kernel32
+            k.SetPriorityClass(k.GetCurrentProcess(), 0x00004000 if on else 0x00000020)  # 低于正常 / 正常
+        elif on and not _nice_done:
+            # Mac / Linux：调低后普通权限调不回来，所以只调一次，幅度适中（搜索本身很轻，不受影响）
+            os.setpriority(os.PRIO_PROCESS, 0, max(os.getpriority(os.PRIO_PROCESS, 0), 10))
+            _nice_done = True
+    except Exception:
+        pass
 
 
 def _eta(done, total, t0):
