@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -56,9 +57,22 @@ def push_code(repo, token):
     """令牌通过环境变量交给 git，不写进网址，也就不会出现在日志里。"""
     env = dict(os.environ, GITEE_TOKEN=token, GITEE_USER=repo.split("/")[0], GIT_TERMINAL_PROMPT="0")
     helper = '!f() { echo "username=$GITEE_USER"; echo "password=$GITEE_TOKEN"; }; f'
-    subprocess.run(["git", "-c", "credential.helper=", "-c", "credential.helper=" + helper, "push",
-                    "https://gitee.com/%s.git" % repo, "HEAD:refs/heads/main", "refs/tags/*:refs/tags/*"],
-                   env=env, check=True)
+    url = "https://gitee.com/%s.git" % repo
+    # postBuffer：整包上传，不用分块传输（数据多时 Gitee 会一直没反应）；低于 1 KB/s 满 60 秒就断开重试
+    cmd = ["git", "-c", "credential.helper=", "-c", "credential.helper=" + helper, "-c", "http.postBuffer=524288000",
+           "-c", "http.version=HTTP/1.1", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60", "push", "--progress", url]
+    # 先推代码、再推标签：第一次数据多，分两步更容易看出问题
+    for refs in (["HEAD:refs/heads/main"], ["refs/tags/*:refs/tags/*"]):
+        for n in range(1, 4):
+            try:
+                if subprocess.run(cmd + refs, env=env, timeout=900).returncode == 0:
+                    break
+            except subprocess.TimeoutExpired:
+                print("推送超时", flush=True)
+            print("第 %d 次推送没成功：%s" % (n, refs[0]), flush=True)
+            time.sleep(10 * n)
+        else:
+            raise SystemExit("代码没能推送到 Gitee")
 
 
 def release(repo, token, tag, notes, files):
