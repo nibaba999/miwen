@@ -1988,6 +1988,12 @@ def gui_tests(tmp, fx, url):
         time.sleep(0.5)
     check("界面：实时监控——新建文件几秒内可搜到", api("search", {"q": "实时监控测试丁"})["total"] == 1,
           "%.1f 秒" % (time.time() - t0))
+    # 先写入索引、再推送事件和记录变化，搜得到时后两步可能还没做完，等一下
+    t0 = time.time()
+    while time.time() - t0 < 15 and not (
+            any(e["type"] == "live" for e in list(events))
+            and any("实时新建.txt" in x["paths"] for x in api("activity_list"))):
+        time.sleep(0.2)
     check("界面：推送实时更新事件", any(e["type"] == "live" for e in events))
     check("界面：整理中心显示最近变化", any("实时新建.txt" in x["paths"] for x in api("activity_list")))
     os.remove(p)
