@@ -17,6 +17,11 @@ def resource_dir(sub="webui"):
 
 
 def main():
+    import multiprocessing
+    multiprocessing.freeze_support()              # 读取文件的子进程从这里进入（见 readproc.py）
+    if os.environ.get("MIWEN_READCHECK"):         # 打包后自检：用子进程读一个文件，结果写到“文件.out”
+        import readproc
+        return readproc.selfcheck(os.environ["MIWEN_READCHECK"])
     if len(sys.argv) > 1:
         import agent
         if sys.argv[1] in agent.COMMANDS or sys.argv[1] in ("-h", "--help"):

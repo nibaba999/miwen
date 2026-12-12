@@ -453,6 +453,7 @@ async function doSearch(keepSel = false) {
   const body = $("#search-body");
   const filtering = s.q.trim() || s.kind || s.time || s.review;
   S.aiMode = false;
+  const seq = ++searchSeq;                       // 清空或改了搜索词：之前没查完的结果一律作废
   if (!filtering) { S.views.search = null; S.searchKind = ""; renderHome(body); return; }
   if (!S.views.search || S.searchKind !== "normal") {
     S.searchKind = "normal";
@@ -460,13 +461,17 @@ async function doSearch(keepSel = false) {
       <p>换个关键词试试，或者让 AI 理解你的描述再找。<br>只记得大概内容时，可以搜文件里可能出现的一两个词。</p>
       <button class="btn ai" onclick="aiFind()">${icon("spark", "s")}让 AI 找</button></div>` });
   }
-  const seq = ++searchSeq;
-  const r = await api("search", s);
-  if (seq !== searchSeq) return;
   const v = S.views.search;
+  const slow = setTimeout(() => { if (seq === searchSeq) v.setHead(`<span class="dot busy"></span><span>正在搜索…</span>`); }, 400);
+  let r;
+  try { r = await api("search", Object.assign({ live: true }, s)); }
+  catch (e) { r = { error: "搜索没有完成，请再试一次", rows: [] }; }
+  clearTimeout(slow);
+  if (seq !== searchSeq || r.cancelled || S.views.search !== v) return;
   if (r.error) { v.setHead(`<span style="color:var(--red)">${esc(r.error)}</span><span class="spacer"></span><button class="btn ghost sm" onclick="showSyntax()">查看语法</button>`); v.setRows([], []); return; }
   const more = r.total > r.rows.length ? `（显示前 ${fmtNum(r.rows.length)} 个）` : "";
-  v.setHead(`找到 <b>${fmtNum(r.total)}</b> 个${more}<span>· ${r.ms} 毫秒</span><span class="spacer"></span>
+  const lim = r.limited ? `<span title="短数字在文件内容里出现得太多，全部列出会很慢。文件名不受影响">· 数字较短，内容里只找了完整的“${esc(s.q.trim())}”，多输几位更准</span>` : "";
+  v.setHead(`找到 <b>${fmtNum(r.total)}</b> 个${more}<span>· ${r.ms} 毫秒</span>${lim}<span class="spacer"></span>
     ${r.total ? `<button class="btn ghost sm ai-t" id="s-extract" title="让 AI 读一读这些文件，提取你要的信息（例如日期、金额、对方单位），或回答一个问题">${icon("spark", "s")}AI 提取信息</button>
     <button class="btn ghost sm" id="s-addall">${icon("basket", "s")}全部加入材料篮</button>
     <button class="btn ghost sm" id="s-list">${icon("excel", "s")}导出清单</button>` : ""}`);
@@ -520,9 +525,10 @@ async function renderHome(body) {
   $("#h-rev").onclick = () => go("organize");
   $("#h-files").onclick = () => go("index");
   $("#h-ai").onclick = () => { $("#q").value = "ai:"; S.search.q = "ai:"; doSearch(); };
-  const r = await api("search", { q: "file:", sort: "mtime", desc: true, limit: 8 });
+  let r;
+  try { r = await api("search", { q: "file:", sort: "mtime", desc: true, limit: 8, live: true }); } catch (e) { r = { rows: [] }; }
   const box = $("#recent");
-  if (!box) return;
+  if (!box || r.cancelled) return;
   const lv = new ListView(box, { noDetail: true, empty: () => `<div class="muted small" style="padding:14px">还没有文件</div>` });
   lv.setRows(r.rows || []);
   lv.head.remove();
@@ -1573,8 +1579,11 @@ async function saveSettings() {
 }
 
 // ================= 状态与事件 =================
+let stateBusy = false;
 async function refreshState() {
-  const st = await api("state");
+  stateBusy = true;
+  let st;
+  try { st = await api("state"); } catch (e) { st = null; } finally { stateBusy = false; }
   if (!st || st.error) return;
   S.st = st;
   if (!S.cfg) S.cfg = (await api("settings_get")).settings;
@@ -1602,9 +1611,12 @@ function renderStatus() {
   $("#status-card").innerHTML = html;
 }
 
+let pollBusy = false;
 async function pollEvents() {
+  if (pollBusy) return;
+  pollBusy = true;
   let evs = [];
-  try { evs = await api("poll"); } catch (e) { /* 忽略 */ }
+  try { evs = await api("poll"); } catch (e) { /* 忽略 */ } finally { pollBusy = false; }
   let needState = false, after = null;
   for (const e of evs || []) {
     if (e.type === "progress") { S.st.busy = true; S.st.job = e.job; S.st.progress = e; renderStatus(); }
@@ -1686,7 +1698,7 @@ async function boot() {
   else if (pg) go(pg);
   else go("search");
   setInterval(pollEvents, 500);
-  setInterval(() => { if (!S.st.busy) refreshState(); }, 5000);
+  setInterval(() => { if (!S.st.busy && !stateBusy) refreshState(); }, 5000)   /* 上一次还没回来就不再叠加 */;
 }
 
 if (window.WS_DEV) document.addEventListener("DOMContentLoaded", boot);

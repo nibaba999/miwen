@@ -113,6 +113,18 @@ jobs:
           echo "$rep" | grep -q '"name": "miwen"'
           echo "$rep" | grep -q '"search_files"'
 
+      # 打包后的程序能不能启动“读取文件的子进程”（见 readproc.py）：起不来就不发布
+      - name: 检查读取子进程
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then APP="dist/MiWen/MiWen.exe"; else APP="dist/觅文.app/Contents/MacOS/觅文"; fi
+          printf '合同金额 1280' > readcheck.txt
+          MIWEN_READCHECK=readcheck.txt "$APP" || true
+          for i in $(seq 1 60); do [ -s readcheck.txt.out ] && break; sleep 2; done
+          cat readcheck.txt.out
+          grep -q "READER OK text 合同金额 1280" readcheck.txt.out
+
       # Windows：用 Inno Setup 做成安装程序（Setup.exe），带开始菜单、桌面快捷方式和卸载
       - name: 做安装程序（Windows）
         if: runner.os == 'Windows'

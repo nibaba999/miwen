@@ -24,7 +24,7 @@ import config
 import query as Q
 from db import DB, SCHEMA_VERSION, _snip, snippet, unzip_text
 
-VERSION = "1.7.0"
+VERSION = "1.7.1"
 COMMANDS = ("search", "read", "stats", "mcp", "syntax")
 LOG_NAME = "agent_log.jsonl"
 LOG_MAX = 1 << 20          # 记录文件超过 1MB 时只保留后一半

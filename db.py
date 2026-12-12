@@ -8,6 +8,7 @@
 """
 import os
 import codecs
+import json
 import re
 import sqlite3
 import time
@@ -49,7 +50,7 @@ AI_COLS = ("ai_title", "ai_type", "ai_people", "ai_date", "ai_summary",
 NAME_LIKE_COLS = ("f.name", "f.alias", "f.remark") + tuple("f." + c for c in AI_COLS)
 
 _CJK = "㐀-䶿一-鿿豈-﫿"
-_CJK_RE = re.compile("([%s])" % _CJK)
+_CJK_RE = re.compile("[%s]+" % _CJK)
 _ALL_CJK_RE = re.compile("^[%s]+$" % _CJK)
 
 SORT_COLS = {"name": "f.name", "path": "f.path", "size": "f.size", "mtime": "f.mtime",
@@ -57,7 +58,19 @@ SORT_COLS = {"name": "f.name", "path": "f.path", "size": "f.size", "mtime": "f.m
 
 
 def cjk_split(s):
-    return _CJK_RE.sub(r" \1 ", s or "")
+    """汉字之间加空格。整段连续汉字一次处理，比逐字替换快约 5 倍。"""
+    return _CJK_RE.sub(lambda m: " " + " ".join(m[0]) + " ", s or "")
+
+
+def clean_text(s):
+    """去掉无法保存的“半个字符”（损坏的文档、PDF 里偶尔会有）。以前一个这样的文件会让整轮索引中断。"""
+    if not s:
+        return s
+    try:
+        s.encode("utf-8")
+        return s
+    except UnicodeEncodeError:
+        return s.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "ignore")
 
 
 _TOK_RE = re.compile("[%s]|[^\\W_%s]+" % (_CJK, _CJK))
@@ -73,7 +86,7 @@ def _phrase(v):
 
 
 def zip_text(s):
-    return zlib.compress(s.encode("utf-8"), 6) if s else None
+    return zlib.compress(s.encode("utf-8"), 3) if s else None
 
 
 def unzip_text(v):
@@ -149,6 +162,19 @@ def _like_escape(s):
 
 
 class DB:
+    @classmethod
+    def reader(cls, path):
+        """只用来搜索的连接：不建表、不写入，正在建索引时也不用等。"""
+        db = cls.__new__(cls)
+        db.path, db.migrated, db.has_fts = path, False, True
+        db.conn = sqlite3.connect(path, timeout=30, check_same_thread=False, detect_types=sqlite3.PARSE_DECLTYPES)
+        db.conn.row_factory = sqlite3.Row
+        db.conn.execute("PRAGMA cache_size=-65536")
+        db.conn.execute("PRAGMA query_only=1")
+        db.conn.create_function("unz", 1, unzip_text, deterministic=True)
+        db.conn.create_function("snip", 5, _snip, deterministic=True)
+        return db
+
     def __init__(self, path):
         self.path = path
         self.conn = sqlite3.connect(path, timeout=30, check_same_thread=False,
@@ -239,8 +265,8 @@ class DB:
         c = self.conn
         c.execute("DELETE FROM files_fts")
         c.execute("DELETE FROM files_cjk")
-        for row in c.execute("SELECT * FROM files").fetchall():
-            self._insert_fts(row)
+        for (fid,) in c.execute("SELECT id FROM files").fetchall():     # 逐条读：全部读进内存会撑爆
+            self._insert_fts(self.get(fid))
         c.execute("INSERT INTO files_fts(files_fts) VALUES ('optimize')")
         c.execute("INSERT INTO files_cjk(files_cjk) VALUES ('optimize')")
         c.commit()
@@ -305,6 +331,7 @@ class DB:
                           (row["id"], cjk_split(name), cjk_split(meta), cjk_split(content)))
 
     def upsert(self, path, size, mtime, kind, method, conf, content, note, needs_review, fid=None):
+        content, note = clean_text(content), clean_text(note)
         name = os.path.basename(path.rstrip("\\/")) or path
         ext = os.path.splitext(name)[1].lower() if kind != "文件夹" else ""
         now = time.time()
@@ -382,11 +409,14 @@ class DB:
     def get(self, fid):
         return self.conn.execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone()
 
-    def get_many(self, ids):
+    def get_many(self, ids, content=True):
+        """content=False：不取全文（列表、导出用，几万个文件时省很多内存）。"""
         out = []
+        cols = "*" if content else ", ".join(r[1] for r in self.conn.execute("PRAGMA table_info(files)")
+                                             if r[1] != "content")
         for i in range(0, len(ids), 500):
             chunk = ids[i:i + 500]
-            rows = self.conn.execute("SELECT * FROM files WHERE id IN (%s)" % ",".join("?" * len(chunk)),
+            rows = self.conn.execute("SELECT %s FROM files WHERE id IN (%s)" % (cols, ",".join("?" * len(chunk))),
                                      chunk).fetchall()
             by = {r["id"]: r for r in rows}
             out += [by[x] for x in chunk if x in by]
@@ -444,6 +474,8 @@ class DB:
     def _content_clause(self, v):
         """文件内容：中文短语精确匹配，英文、数字从词的开头匹配。"""
         q = _phrase(v) if self.has_fts else None
+        if q and self._exact:
+            q = q.rstrip("*")                # 按词开头匹配太慢：只匹配完整的词
         if q:
             return "f.id IN (SELECT rowid FROM files_cjk WHERE files_cjk MATCH ?)", ["content : " + q]
         return "COALESCE(unz(f.content),'') LIKE ? ESCAPE '\\'", ["%" + _like_escape(v) + "%"]
@@ -518,7 +550,7 @@ class DB:
         return (" WHERE " + " AND ".join(where)) if where else "", params
 
     def search(self, query="", scope="all", kind=None, review_only=False, must=None,
-               any_terms=None, sort="auto", desc=None, limit=2000):
+               any_terms=None, sort="auto", desc=None, limit=2000, cancelled=None):
         """返回 (rows, 高亮词, 总数, 耗时毫秒)。query 支持 Everything 风格语法（见 query.py）。"""
         t0 = time.perf_counter()
         groups = Q.parse(query)
@@ -527,23 +559,33 @@ class DB:
         if any_terms:
             groups.append([Q.Term("text", a) for a in any_terms])
         terms = Q.text_terms(groups)
-        where, params = self.build_where(groups, scope, kind, review_only)
-        total = self.conn.execute("SELECT COUNT(*) FROM files f" + where, params).fetchone()[0]
+        ids = None
+        if terms:
+            # 全文索引只查这一遍，后面排序、取摘要都用查到的编号（以前会反复查，搜短数字时要几分钟）
+            ids = self._match_ids(groups, scope, kind, review_only, cancelled)
+            total, where, params = len(ids), " WHERE f.id IN (SELECT value FROM json_each(?))", [json.dumps(ids)]
+        else:
+            where, params = self.build_where(groups, scope, kind, review_only)
+            total = self.conn.execute("SELECT COUNT(*) FROM files f" + where, params).fetchone()[0]
 
-        snip_terms = ([x for x in terms if x][:4] + ["", "", "", ""])[:4]
         cols = ("f.id, f.path, f.name, f.ext, f.kind, f.size, f.mtime, f.method, f.ocr_conf,"
-                " f.needs_review, f.alias, f.ai_title, f.ai_type, f.ai_people, f.ai_date, f.note")
-        # 摘要：依次找前几个关键词，取最先命中的那个词在内容里出现位置的前后一段。
-        # 文字是压缩保存的，只给排在前面的结果解压取摘要，保证边输入边出结果。
-        snip = "NULL AS snip"
+                " f.needs_review, f.alias, f.ai_title, f.ai_type, f.ai_people, f.ai_date, f.note,"
+                " (f.content IS NOT NULL) AS hasc, NULL AS snip")
         if sort == "auto":
             sort = "relevance" if terms else "mtime"
         if sort == "relevance":
-            sql = ("SELECT %s, %s, (f.content IS NOT NULL) AS hasc FROM files f%s ORDER BY f.mtime DESC LIMIT ?"
-                   % (cols, snip, where))
-            rows = self.conn.execute(sql, params + [max(limit * 3, 3000)]).fetchall()
+            n = max(limit * 3, 3000)
+            sql = "SELECT %s FROM files f%s ORDER BY f.mtime DESC LIMIT ?" % (cols, where)
+            rows = self.conn.execute(sql, params + [n]).fetchall()
+            if total > n and terms:
+                # 命中太多时，最近修改的一批之外，文件名命中的也要排进来
+                got = {r["id"] for r in rows}
+                names = " OR ".join("f.name LIKE ? ESCAPE '\\' OR f.alias LIKE ? ESCAPE '\\'" for _ in terms)
+                likes = [x for t in terms for x in ["%" + _like_escape(t) + "%"] * 2]
+                rows += [r for r in self.conn.execute(
+                    "SELECT %s FROM files f%s AND (%s) ORDER BY f.mtime DESC LIMIT ?" % (cols, where, names),
+                    params + likes + [n]) if r["id"] not in got]
             rows = sorted(rows, key=lambda r: -_score(r, terms))[:limit]
-            rows = self._add_snips(rows, snip_terms) if terms else rows
         else:
             col = SORT_COLS.get(sort, "f.mtime")
             if desc is None:
@@ -551,30 +593,60 @@ class DB:
             order = "%s %s, f.name" % (col, "DESC" if desc else "ASC")
             if sort == "name":
                 order = "f.name COLLATE NOCASE %s" % ("DESC" if desc else "ASC")
-            sql = "SELECT %s, %s FROM files f%s ORDER BY %s LIMIT ?" % (cols, snip, where, order)
-            rows = self.conn.execute(sql, params + [limit]).fetchall()
-            rows = self._add_snips(rows, snip_terms) if terms else rows
+            rows = self.conn.execute("SELECT %s FROM files f%s ORDER BY %s LIMIT ?" % (cols, where, order),
+                                     params + [limit]).fetchall()
+        if terms:
+            rows = self._add_snips(rows, ([x for x in terms if x][:4] + ["", "", "", ""])[:4], cancelled)
         return rows, terms, total, (time.perf_counter() - t0) * 1000
 
+    PREFIX_SECS = 1.5    # “按词开头匹配”最多查这么久；超时就改成只匹配完整的词（搜 1、13 这种短数字时）
     SNIP_ROWS = 300      # 只给前 300 条结果取摘要（往下翻的很少）
+    SNIP_SECS = 0.6      # 取摘要最多花这么久：要解压原文，大文件多时不能拖慢出结果
+    limited = False      # 上一次搜索是不是因为太慢而只匹配了完整的词
+    _exact = False
 
-    def _add_snips(self, rows, snip_terms):
-        ids = [r["id"] for r in rows[:self.SNIP_ROWS]]
-        snips = {}
-        if self.has_fts and ids:
-            # 只给内容里有关键词的结果取摘要（只是文件名命中的，不必解压全文）
-            qs = [q for q in (_phrase(t) for t in snip_terms if t) if q]
-            if qs:
-                hit = set()
-                for q in qs:
-                    for i in range(0, len(ids), 500):
-                        chunk = ids[i:i + 500]
-                        hit.update(r[0] for r in self.conn.execute(
-                            "SELECT rowid FROM files_cjk WHERE files_cjk MATCH ? AND rowid IN (%s)"
-                            % ",".join("?" * len(chunk)), ["content : " + q] + chunk))
-                ids = [x for x in ids if x in hit]
-        for i in range(0, len(ids), 500):
-            chunk = ids[i:i + 500]
+    def _match_ids(self, groups, scope, kind, review_only, cancelled=None):
+        """符合条件的文件编号。短数字在内容里命中的词太多时，自动退回只匹配完整的词，保证很快出结果。"""
+        self.limited = False
+        for exact in (False, True):
+            self._exact = exact
+            try:
+                where, params = self.build_where(groups, scope, kind, review_only)
+            finally:
+                self._exact = False
+            end = None if exact else time.monotonic() + self.PREFIX_SECS
+            timed = [False]
+
+            def check():
+                if cancelled is not None and cancelled():
+                    return 1
+                if end is not None and prefix and time.monotonic() > end:
+                    timed[0] = True
+                    return 1
+                return 0
+            prefix = any(isinstance(p, str) and p.startswith("content : ") and p.endswith("*") for p in params)
+            self.conn.set_progress_handler(check, 1000)
+            try:
+                return [r[0] for r in self.conn.execute("SELECT f.id FROM files f" + where, params)]
+            except sqlite3.OperationalError as e:
+                if "interrupt" not in str(e):
+                    raise
+                if not timed[0]:
+                    raise Cancelled()
+                self.limited = True
+            finally:
+                self.conn.set_progress_handler(None, 0)
+        return []
+
+    def _add_snips(self, rows, snip_terms, cancelled=None):
+        ids = [r["id"] for r in rows[:self.SNIP_ROWS] if r["hasc"]]
+        snips, end = {}, time.monotonic() + self.SNIP_SECS
+        for i in range(0, len(ids), 10):
+            if time.monotonic() > end:
+                break
+            if cancelled is not None and cancelled():
+                raise Cancelled()
+            chunk = ids[i:i + 10]
             for fid, s in self.conn.execute(
                     "SELECT id, snip(content, ?, ?, ?, ?) FROM files WHERE id IN (%s) AND content IS NOT NULL"
                     % ",".join("?" * len(chunk)), snip_terms + chunk):
@@ -587,8 +659,11 @@ class DB:
             groups.append([Q.Term("text", m)])
         if any_terms:
             groups.append([Q.Term("text", a) for a in any_terms])
-        where, params = self.build_where(groups, scope, kind, review_only)
-        return [r[0] for r in self.conn.execute("SELECT f.id FROM files f" + where, params)]
+        return self._match_ids(groups, scope, kind, review_only)
+
+
+class Cancelled(Exception):
+    """搜索还没完成，用户已经改了搜索词：这次不用再查了。"""
 
 
 class _Row(dict):

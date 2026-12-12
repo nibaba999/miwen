@@ -4,13 +4,17 @@
 支持的格式（文档、表格、PDF、图片等）还会读取 / 识别内容。
 """
 import os
+import shutil
+import sqlite3
 import sys
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 import extractors
+import readproc
 import logging
+from db import unzip_text
 
 _log = logging.getLogger("miwen")
 _log.addHandler(logging.NullHandler())   # 没开日志（命令行、测试）时不往屏幕上打
@@ -109,7 +113,9 @@ class Filters:
 
 
 class Indexer:
-    def __init__(self, db, settings, on_progress=None, extra_skip=()):
+    def __init__(self, db, settings, on_progress=None, extra_skip=(), isolate=False):
+        self.isolate = isolate and readproc.available()   # 在子进程里读文件（界面用）；测试和脚本默认直接读
+        self._pool = None
         self.db = db
         self.settings = settings
         self.on_progress = on_progress or (lambda msg, done, total: None)
@@ -220,13 +226,27 @@ class Indexer:
                 hit = self._reuse(p, st, h)
                 if hit is not None:
                     return hit
-            res = extractors.extract(p, s)
-            if h and res.method in ("ocr", "mixed"):
+            res = self._read_file(p, s)
+            if h and len(self._run_cache) < 5000 and res.method in ("ocr", "mixed"):
                 with self._ilock:
                     self._run_cache[h] = res
             return res
         except Exception as e:  # 单个文件出错不影响整体
             return e
+
+    def _read_file(self, p, s):
+        pool = self._pool
+        if pool is None or pool.broken:
+            return extractors.extract(p, s)
+        gov = getattr(self, "gov", None)
+        light = {k: v for k, v in s.items() if not k.startswith(("ai_", "agent_"))}     # 密钥不用传过去
+        try:
+            return pool.read(p, light, self.settings.get("ocr_engine", "auto"), extractors.OCR_THREADS,
+                             gov.wait if gov else (lambda: None), self._stop, gov.add if gov else (lambda x: None))
+        except readproc.StartError as e:
+            pool.broken = str(e) or "启动失败"
+            _log.warning("读取子进程启动失败，改为在主程序里读取：%s", e)
+            return extractors.extract(p, s)
 
     REUSED = "内容和另一个已识别的文件完全相同，沿用识别结果"
 
@@ -250,7 +270,7 @@ class Indexer:
                     continue
                 try:
                     if _file_hash(cp) == h:
-                        res = extractors.Result(text or "", method, conf, note)
+                        res = extractors.Result(unzip_text(text) or "", method, conf, note)
                         break
                 except OSError:
                     continue
@@ -295,7 +315,26 @@ class Indexer:
                 del self._errors[50:]
 
     def _store(self, p, st, old, res, stats):
-        """把读取结果写进索引（只在一个线程里调用）。"""
+        """把读取结果写进索引。单个文件写不进去只记为失败；磁盘满、索引损坏才中断。"""
+        try:
+            self._store_one(p, st, old, res, stats)
+        except (sqlite3.OperationalError, MemoryError):
+            raise
+        except sqlite3.DatabaseError as e:
+            if type(e) is sqlite3.DatabaseError:        # 索引文件损坏
+                raise
+            self._store_failed(p, st, old, e, stats)
+        except Exception as e:
+            self._store_failed(p, st, old, e, stats)
+
+    def _store_failed(self, p, st, old, e, stats):
+        try:
+            self._store_one(p, st, old, RuntimeError("内容无法写入索引（%s）" % type(e).__name__), stats)
+        except Exception as e2:
+            stats["errors"] += 1
+            _log.warning("无法写入索引 %r：%s", p, e2)
+
+    def _store_one(self, p, st, old, res, stats):
         kind = extractors.kind_of(os.path.splitext(p)[1].lower())
         fid = old[0] if old else None
         if isinstance(res, Exception):
@@ -354,9 +393,14 @@ class Indexer:
         for root in roots:
             self._counts["root"] = root
             for p, is_dir, st in self._walk(root, f):
+                if not storable(p):              # 文件名里有损坏的字符，数据库存不了：跳过，不影响其他文件
+                    _log.warning("文件名含损坏字符，已跳过：%r", p)
+                    stats["errors"] += 1
+                    continue
                 seen.add(p)
                 n_scanned += 1
                 if n_scanned % 200 == 0:
+                    self.db.commit()             # 等待之前先提交，不占着写锁
                     self.gov.wait()
                 self._counts["scanned"] = n_scanned
                 old = known.get(p)
@@ -412,7 +456,14 @@ class Indexer:
                           (extractors.IMAGE_EXT | extractors.PDF_EXT))
         self._counts["total"] = len(content_todo)
         self._set_phase("read")
-        self._read_all(content_todo, f, stats)
+        if self.isolate and content_todo:
+            self._pool = readproc.Pool(s.get("cpu_level", "balanced"))
+        try:
+            self._read_all(content_todo, f, stats)
+        finally:
+            if self._pool is not None:
+                self._pool.close()
+                self._pool = None
         self.db.commit()
         stats["stopped"] = self._stop.is_set()
         if not stats["stopped"]:
@@ -425,7 +476,8 @@ class Indexer:
         try:
             self.db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             info = self.db.size_info()
-            if info["free"] > max(8 << 20, info["bytes"] // 4):
+            # 大索引整理一次要很久、还要双倍空间，不自动做（设置里可以手动整理）；空出来的地方会自动重复使用
+            if info["bytes"] < 1 << 30 and info["free"] > max(8 << 20, info["bytes"] // 4):
                 self._set_phase("tidy")
                 self.on_progress("正在压缩整理索引…", 0, 0)
                 self.db.compact()
@@ -445,7 +497,7 @@ class Indexer:
                 rows = [r for r in self.db.conn.execute(
                     "SELECT id, path, size FROM files WHERE method IN ('ocr','mixed')") if r[2] in sizes]
                 for r in rows[:5000]:
-                    full = self.db.conn.execute("SELECT path, unz(content), method, ocr_conf, note FROM files WHERE id=?",
+                    full = self.db.conn.execute("SELECT path, CAST(content AS BLOB), method, ocr_conf, note FROM files WHERE id=?",
                                                 (r[0],)).fetchone()
                     self._dup_src.setdefault(r[2], []).append(tuple(full))
             except Exception:
@@ -466,32 +518,53 @@ class Indexer:
                     running[ex.submit(self._extract_paced, item[0], item[1], f)] = item
             for _ in range(workers * 2):           # 少量排队，保证线程一直有活干
                 submit_next()
-            while running:
-                finished, _ = wait(running, timeout=1, return_when=FIRST_COMPLETED)
-                for fut in finished:
-                    p, st, old = running.pop(fut)
-                    res = fut.result()
-                    with self._ilock:
-                        t_start = self._current.get(p)
-                    self._note_done(p, res, t_start)
-                    self._store(p, st, old, res, stats)
-                    self.gov.wait()                 # 写入索引（分词）也算在限额里
-                    stats["updated" if old else "new"] += 1
-                    done += 1
-                    self._counts["done"] = done
-                    submit_next()
-                    self.on_progress("正在读取内容：" + os.path.basename(p) + _eta(done, total, t0), done, total)
-                if time.time() - last_commit > 2:
-                    self.db.commit()
-                    last_commit = time.time()
-                if self._stop.is_set():
-                    for fut in list(running):
-                        if fut.cancel():
-                            running.pop(fut)
-                    with self._ilock:
-                        self._current = {p: t for p, t in self._current.items()
-                                         if any(it[0] == p for it in running.values())}
+            try:
+                while running:
+                    finished, _ = wait(running, timeout=1, return_when=FIRST_COMPLETED)
+                    for fut in finished:
+                        p, st, old = running.pop(fut)
+                        res = fut.result()
+                        if isinstance(res, readproc.Stopped):      # 点了停止，没读完：下次再读
+                            continue
+                        with self._ilock:
+                            t_start = self._current.get(p)
+                        self._note_done(p, res, t_start)
+                        self._store(p, st, old, res, stats)
+                        if time.time() - last_commit > 1:
+                            self.db.commit()            # 等待之前先提交，不占着写锁
+                            last_commit = time.time()
+                            self._check_disk()
+                        self.gov.wait()                 # 写入索引（分词）也算在限额里
+                        stats["updated" if old else "new"] += 1
+                        done += 1
+                        self._counts["done"] = done
+                        submit_next()
+                        self.on_progress("正在读取内容：" + os.path.basename(p) + _eta(done, total, t0), done, total)
+                    if time.time() - last_commit > 2:
+                        self.db.commit()
+                        last_commit = time.time()
+                    if self._stop.is_set():
+                        for fut in list(running):
+                            if fut.cancel():
+                                running.pop(fut)
+                        with self._ilock:
+                            self._current = {p: t for p, t in self._current.items()
+                                             if any(it[0] == p for it in running.values())}
+            except BaseException:
+                self._stop.set()                # 出错中断：让还在读的线程尽快结束
+                raise
         extractors.OCR_THREADS = 0
+
+    MIN_FREE = 300 << 20
+
+    def _check_disk(self):
+        """索引所在的磁盘快满了就停下来，不要把用户的磁盘写爆。"""
+        try:
+            free = shutil.disk_usage(os.path.dirname(os.path.abspath(self.db.path))).free
+        except OSError:
+            return
+        if free < self.MIN_FREE:
+            raise RuntimeError("disk is full")
 
     # ---------- 实时监控：只处理变化的路径 ----------
     def _allowed(self, path, f):
@@ -520,10 +593,20 @@ class Indexer:
         """新建 / 修改 / 删除 / 改名的路径 → 更新对应记录。返回统计。"""
         stats = {"new": 0, "updated": 0, "removed": 0, "errors": 0, "unchanged": 0,
                       "name_only": 0, "text": 0, "ocr": 0, "ocr_skipped": 0, "ocr_reused": 0, "chars": 0}
+        if self.isolate:
+            self._pool = readproc.Pool(self.settings.get("cpu_level", "balanced"))
+        try:
+            return self._process_paths(paths, stats)
+        finally:
+            if self._pool is not None:
+                self._pool.close()
+                self._pool = None
+
+    def _process_paths(self, paths, stats):
         with INDEX_LOCK:
             f = self.filters()
             for p in dict.fromkeys(os.path.normpath(x) for x in paths):
-                if not self._allowed(p, f):
+                if not storable(p) or not self._allowed(p, f):
                     continue
                 try:
                     st = os.stat(p, follow_symlinks=False)
@@ -542,6 +625,8 @@ class Indexer:
                 if is_dir:
                     items += list(self._walk(p, f))   # 新移入的文件夹：里面的文件也要索引
                 for q, qdir, qst in items:
+                    if not storable(q):
+                        continue
                     o = old if q == p else self.db.get_by_path(q)
                     size = None if qdir else qst.st_size
                     if o and o[1] == size and abs((o[2] or 0) - qst.st_mtime) < 0.001:
@@ -554,6 +639,7 @@ class Indexer:
                     else:
                         self._index_content(q, qst, o, f, stats)
                     stats["updated" if o else "new"] += 1
+                    self.db.commit()             # 一个一个提交：移入大文件夹时不长时间占着写锁
             self.db.commit()
         return stats
 
@@ -599,6 +685,11 @@ class CpuGovernor:
         self.lock = threading.Lock()
         self.t0, self.c0 = time.monotonic(), time.process_time()
         self.waited = 0.0
+        self.extra = 0.0                     # 读取子进程用掉的 CPU（秒）
+
+    def add(self, secs):
+        with self.lock:
+            self.extra += secs
 
     def wait(self):
         for _ in range(20):                  # 最多等约 20 秒，然后先干一点再说
@@ -606,7 +697,7 @@ class CpuGovernor:
             if not target:
                 return
             with self.lock:
-                now, cpu = time.monotonic(), time.process_time()
+                now, cpu = time.monotonic(), time.process_time() + self.extra
                 wall, used = now - self.t0, cpu - self.c0
                 need = used / target - wall  # 还得歇多久，平均值才会降到上限以内
                 if need <= 0 and wall > self.WINDOW:
@@ -689,6 +780,14 @@ def on_battery():
 SPEED = SmartSpeed()
 
 
+def storable(path):
+    try:
+        path.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
 def worker_count(settings):
     """同时读取 / 识别的文件数（见 cpu_plan）。"""
     return cpu_plan(settings)[0]
@@ -718,14 +817,17 @@ def _win_process_priority(low):
 def set_low_priority(on, level="balanced"):
     """把当前线程（建索引的线程）设为“后台”：电脑忙的时候先让给你正在用的程序。
     只影响建索引的线程，界面和搜索照常是正常优先级。
-    Windows：后台模式，CPU 和读硬盘都排在后面；Mac：后台服务等级，Apple 芯片上主要用能效核心。"""
+    Windows：低于正常优先级；Mac：后台服务等级，Apple 芯片上主要用能效核心。"""
     if not on:
         return
     try:
         if sys.platform.startswith("win"):
             import ctypes
             k = ctypes.windll.kernel32
-            k.SetThreadPriority(k.GetCurrentThread(), 0x00010000)     # THREAD_MODE_BACKGROUND_BEGIN
+            k.GetCurrentThread.restype = ctypes.c_void_p
+            # “低于正常”，不用“后台模式”：那种模式下电脑一忙，建索引的线程几乎排不上队，
+            # 而它手里可能正拿着界面也要用的锁，结果界面跟着一起卡住
+            k.SetThreadPriority(ctypes.c_void_p(k.GetCurrentThread()), -1)
         elif sys.platform == "darwin":
             import ctypes
             libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")

@@ -28,7 +28,7 @@ import dupes
 import query as Q
 import quota
 import watcher as W
-from db import DB, snippet
+from db import DB, Cancelled, snippet
 import indexer
 from indexer import Indexer, parse_exts
 
@@ -132,6 +132,19 @@ def thumbnail(path, kind, box=(640, 420)):
         return ""
 
 
+def friendly(e):
+    """常见的数据库 / 系统错误换成看得懂的说明。"""
+    s = str(e)
+    low = s.lower()
+    if "full" in low or getattr(e, "errno", None) == 28:
+        return "存放索引的磁盘空间不够了。请清理磁盘，或在“设置 → 常规 → 索引存储”把索引搬到空间更大的磁盘"
+    if "malformed" in low or "not a database" in low:
+        return "索引文件损坏了（可能是断电或磁盘问题）。原始文件不受影响，请在“索引”页重新建立索引"
+    if "locked" in low:
+        return "索引正被占用，稍后会自动重试"
+    return s or type(e).__name__
+
+
 class Backend:
     def __init__(self, data_dir=None):
         self.data_dir = data_dir or config.data_dir()
@@ -146,6 +159,10 @@ class Backend:
             self.index_warning = "索引所在的位置现在打不开（%s），暂时使用默认位置。连接那块磁盘后重新打开觅文即可。" % want
         self.db_path = os.path.join(self.index_dir, "index.db")
         self.db = DB(self.db_path)
+        # 搜索单独用一个连接和一把锁：再慢的搜索也不会卡住界面的其他部分
+        self.sdb = self._open_reader()
+        self.slock = threading.Lock()
+        self._search_seq = 0
         ai.set_usage_path(os.path.join(self.data_dir, "usage.db"))
         self.lock = threading.RLock()            # 界面调用可能来自多个线程：共用连接时加锁
         self.events = collections.deque(maxlen=500)
@@ -167,6 +184,11 @@ class Backend:
         self.upd = {"state": "idle", "info": None, "done": 0, "total": 0, "path": "", "error": ""}   # 在线更新
         self._upd_stop = False
         self.start_page = ""                     # 启动后打开的页面（MIWEN_OPEN，演示 / 检查用）
+
+    def _open_reader(self):
+        r = DB.reader(self.db_path)
+        r.has_fts = self.db.has_fts
+        return r
 
     # ================= 基础 =================
     def emit(self, kind, **data):
@@ -254,15 +276,28 @@ class Backend:
         q = self._query_text(p)
         kind = p.get("kind") or None
         limit = int(p.get("limit") or self.settings.get("display_limit", 2000))
+        cancelled = None
+        if p.get("live"):                        # 搜索框里的搜索：有了新的，旧的立刻停下
+            self._search_seq += 1
+            mine = self._search_seq
+
+            def cancelled():
+                return self._search_seq != mine
         try:
-            with self.lock:
-                rows, terms, total, ms = self.db.search(
-                    q, scope=p.get("scope") or "all", kind=kind, review_only=bool(p.get("review")),
+            with self.slock:
+                if cancelled is not None and cancelled():
+                    raise Cancelled()
+                rows, terms, total, ms = self.sdb.search(
+                    q, cancelled=cancelled, scope=p.get("scope") or "all", kind=kind, review_only=bool(p.get("review")),
                     sort=p.get("sort") or "auto", desc=p.get("desc"), limit=limit)
+                limited = self.sdb.limited
                 out = [self._row(r, terms) for r in rows]
+        except Cancelled:
+            return {"cancelled": True, "rows": [], "total": 0, "terms": [], "ms": 0}
         except Q.QueryError as e:
             return {"error": "搜索语法有误：%s" % e, "rows": [], "total": 0, "terms": [], "ms": 0}
-        return {"rows": out, "total": total, "terms": terms, "ms": round(ms, 1), "query": q}
+        return {"rows": out, "total": total, "terms": terms, "ms": round(ms, 1), "query": q,
+                "limited": limited}
 
     def ai_find(self, p):
         """用一句话找文件：AI 拆关键词 → 本地检索 → （可选）AI 精排。"""
@@ -278,11 +313,11 @@ class Backend:
         used = ai.last_used()
         kind = p.get("kind") or None
         extra = time_clause(p.get("time") or "")
-        with self.lock:
-            rows, terms, total, ms = self.db.search(extra, kind=kind, must=must, any_terms=anys, limit=200)
+        with self.slock:
+            rows, terms, total, ms = self.sdb.search(extra, kind=kind, must=must, any_terms=anys, limit=200)
             fuzzy = False
             if not rows and must:
-                rows, terms, total, ms = self.db.search(extra, kind=kind, any_terms=must + anys, limit=200)
+                rows, terms, total, ms = self.sdb.search(extra, kind=kind, any_terms=must + anys, limit=200)
                 fuzzy = True
             out = [self._row(r, terms) for r in rows]
         res = {"must": must, "any": anys, "fuzzy": fuzzy, "used": used, "rows": out, "total": total,
@@ -409,7 +444,7 @@ class Backend:
     def basket_add(self, ids):
         n = 0
         with self.lock:
-            rows = self.db.get_many([int(i) for i in ids])
+            rows = self.db.get_many([int(i) for i in ids], content=False)
         for r in rows:
             if r["kind"] != "文件夹" and r["id"] not in self.basket:
                 self.basket.append(r["id"])
@@ -419,8 +454,8 @@ class Backend:
 
     def basket_add_search(self, p):
         q = self._query_text(p)
-        with self.lock:
-            ids = self.db.all_ids(q, p.get("scope") or "all", p.get("kind") or None, bool(p.get("review")))
+        with self.slock:
+            ids = self.sdb.all_ids(q, p.get("scope") or "all", p.get("kind") or None, bool(p.get("review")))
         return self.basket_add(ids)
 
     def basket_remove(self, ids):
@@ -436,7 +471,7 @@ class Backend:
 
     def basket_list(self):
         with self.lock:
-            rows = self.db.get_many(self.basket)
+            rows = self.db.get_many(self.basket, content=False)
         present = {r["id"] for r in rows}
         if len(present) != len(self.basket):          # 已从索引移除的文件自动去掉
             self.basket = [i for i in self.basket if i in present]
@@ -454,7 +489,7 @@ class Backend:
             return {"error": "有任务正在进行，请稍后再试"}
         ids = [int(i) for i in (p.get("ids") or self.basket)]
         with self.lock:
-            rows = [r for r in self.db.get_many(ids) if r["kind"] != "文件夹"]
+            rows = [r for r in self.db.get_many(ids, content=False) if r["kind"] != "文件夹"]
         if not rows:
             return {"error": "没有可复制的文件"}
         dest = os.path.normpath((p.get("dest") or "").strip())
@@ -484,12 +519,12 @@ class Backend:
         path = p.get("path")
         if not path:
             return {"error": "请选择保存位置"}
-        with self.lock:
+        with self.slock:
             if p.get("ids") is not None:
-                rows = self.db.get_many([int(i) for i in p["ids"]])
+                rows = self.sdb.get_many([int(i) for i in p["ids"]], content=False)
             else:
-                rows = self.db.get_many(self.db.all_ids(self._query_text(p), p.get("scope") or "all",
-                                                        p.get("kind") or None, bool(p.get("review"))))
+                rows = self.sdb.get_many(self.sdb.all_ids(self._query_text(p), p.get("scope") or "all",
+                                                        p.get("kind") or None, bool(p.get("review"))), content=False)
         if not rows:
             return {"error": "没有可导出的内容"}
         try:
@@ -549,9 +584,14 @@ class Backend:
         holder = {}
 
         def work():
-            db = DB(self.db_path)
+            try:
+                db = DB(self.db_path)
+            except Exception as e:
+                diag.error("打开索引出错", e)
+                self._job_done("index", "索引出错：%s" % friendly(e), error=True)
+                return
             ix = Indexer(db, dict(self.settings), extra_skip=[self.data_dir, self.index_dir],
-                         on_progress=lambda m, d, t: self._progress(m, d, t))
+                         on_progress=lambda m, d, t: self._progress(m, d, t), isolate=True)
             holder["ix"] = ix
             self.indexer = ix
             try:
@@ -572,7 +612,7 @@ class Backend:
                     self.start_watcher()
             except Exception as e:
                 diag.error("索引出错", e)
-                self._job_done("index", "索引出错：%s" % e, error=True)
+                self._job_done("index", "索引出错：%s" % friendly(e), error=True)
             finally:
                 self.indexer = None
                 db.close()
@@ -601,7 +641,8 @@ class Backend:
             self.wdb = DB(self.db_path)
 
         def process(paths):
-            st = Indexer(self.wdb, dict(self.settings), extra_skip=[self.data_dir, self.index_dir]).process_paths(paths)
+            st = Indexer(self.wdb, dict(self.settings), extra_skip=[self.data_dir, self.index_dir],
+                         isolate=True).process_paths(paths)
             st["paths"] = [os.path.basename(x) for x in paths][:8]
             return st
         w = W.Watcher(self.settings["roots"], process, on_update=self._on_live)
@@ -629,7 +670,7 @@ class Backend:
     def _ai_ids(self, what, ids=None):
         if what == "ids":
             with self.lock:
-                return [r["id"] for r in self.db.get_many([int(i) for i in ids or []]) if r["kind"] != "文件夹"]
+                return [r["id"] for r in self.db.get_many([int(i) for i in ids or []], content=False) if r["kind"] != "文件夹"]
         with self.lock:
             return self.db.ids_needing_ai(what == "review", parse_exts(self.settings.get("ai_skip_exts", "")))
 
@@ -750,14 +791,18 @@ class Backend:
             return {"error": "有任务正在进行，请稍后再试"}
 
         def work():
-            before = self.db.size_info()["bytes"]
+            db = None
             try:
-                with self.lock:
-                    self.db.compact()
-                after = self.db.size_info()["bytes"]
+                db = DB(self.db_path)            # 单独的连接：整理大索引要很久，期间界面和搜索照常能用
+                before = db.size_info()["bytes"]
+                db.compact()
+                after = db.size_info()["bytes"]
                 self._job_done("storage", "压缩整理完成：%s → %s" % (fmt_size(before), fmt_size(after)))
             except Exception as e:
-                self._job_done("storage", "压缩整理失败：%s" % e, error=True)
+                self._job_done("storage", "压缩整理失败：%s" % friendly(e), error=True)
+            finally:
+                if db is not None:
+                    db.close()
         self._start_job("storage", work, None)
         return {"ok": True}
 
@@ -774,8 +819,9 @@ class Backend:
         if os.path.exists(dest):
             return {"error": "这个文件夹里已经有一份索引（index.db），请换一个文件夹"}
         old_path = self.db_path
-        with self.lock:
+        with self.lock, self.slock:
             self.stop_watcher()
+            self.sdb.close()
             if self.wdb is not None:
                 self.wdb.close()
                 self.wdb = None
@@ -790,10 +836,12 @@ class Backend:
                 except OSError:
                     pass
                 self.db = DB(old_path)
+                self.sdb = self._open_reader()
                 self.start_watcher()
                 return {"error": "搬移失败（原索引没有改动）：%s" % e}
             self.db = DB(dest)
             self.db_path, self.index_dir, self.index_warning = dest, new_dir, ""
+            self.sdb = self._open_reader()
             self.settings["index_dir"] = "" if new_dir == os.path.normpath(self.data_dir) else new_dir
             config.save(self.settings)
             for f in (old_path, old_path + "-wal", old_path + "-shm"):

@@ -312,6 +312,7 @@ def main():
     smart_ocr_tests(tmp)
     feature_tests(tmp)
     combo_ocr_tests(tmp)
+    robust_tests(tmp)
 
     section("5. 输出（复制文件 + Excel 清单 + 压缩包）")
     rows_all = d.get_many(d.all_ids("ext:jpg;png;pdf"))
@@ -746,6 +747,131 @@ def combo_ocr_tests(tmp):
     st = indexer.Indexer(dd, S3).run()
     check("内容不同就照常识别", st["ocr_reused"] == 0 and extractors.STATS["builtin_full"] == 1, st)
     dd.close()
+
+
+def robust_tests(tmp):
+    section("4l. 大量文件：坏文件不中断索引、卡死能跳过、搜短数字很快")
+    import random
+    import readproc
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import fake_reader
+    fx = os.path.join(tmp, "大量文件")
+    os.makedirs(fx)
+    for i in range(8):
+        with open(os.path.join(fx, "普通%d.txt" % i), "w", encoding="utf-8") as fh:
+            fh.write("正常内容 %d" % i)
+    for n in ("卡死.txt", "崩溃.txt", "坏字符.txt"):
+        with open(os.path.join(fx, n), "w", encoding="utf-8") as fh:
+            fh.write("内容")
+    S2 = dict(config.DEFAULTS, roots=[fx], smart_speed=False, cpu_level="fast", read_workers=2)
+
+    # 坏字符（半个 emoji）：以前整轮索引中断，而且每次都停在同一个文件
+    real = extractors.extract
+
+    def bad(p, s):
+        r = real(p, s)
+        if "坏字符" in p:
+            r.text = "前面 \ud83d 后面"
+        return r
+    extractors.extract = bad
+    dd = dbm.DB(os.path.join(tmp, "robust1.db"))
+    try:
+        st = indexer.Indexer(dd, S2).run()
+    finally:
+        extractors.extract = real
+    check("内容里有损坏字符的文件：照常入库，不中断索引", st["errors"] == 0 and st["new"] == 11
+          and dd.search("后面")[2] == 1, st)
+    dd.close()
+    check("完整的 emoji 不受影响", dbm.clean_text("好😀\ud83d") == "好😀" and dbm.clean_text("好😀") == "好😀")
+    check("文件名有损坏字符时能识别出来并跳过", not indexer.storable("/a/\udc80.txt") and indexer.storable("/a/合同.txt"))
+
+    # 子进程读取：卡死 → 超时跳过；崩溃 → 跳过；其他文件不受影响
+    dd = dbm.DB(os.path.join(tmp, "robust2.db"))
+    keep = (readproc.child_main, readproc.NO_RESPONSE_SECS)
+    readproc.child_main, readproc.NO_RESPONSE_SECS = fake_reader.child_main, 3
+    try:
+        ix = indexer.Indexer(dd, S2, isolate=True)
+        t0 = time.time()
+        st = ix.run()
+        el = time.time() - t0
+    finally:
+        readproc.child_main, readproc.NO_RESPONSE_SECS = keep
+    rows = {r["name"]: r for r in dd.conn.execute("SELECT * FROM files")}
+    check("一个文件卡死、一个崩溃：其余文件全部读完", st["errors"] == 2 and not st["stopped"]
+          and all(rows["普通%d.txt" % i]["method"] == "text" for i in range(8)), (st, el))
+    check("卡死和崩溃的文件写明原因", "没有反应" in (rows["卡死.txt"]["note"] or "")
+          and "崩溃" in (rows["崩溃.txt"]["note"] or ""), (rows["卡死.txt"]["note"], rows["崩溃.txt"]["note"]))
+    st = indexer.Indexer(dd, S2, isolate=True).run()
+    check("下次更新不会再卡在同一个文件上", st["unchanged"] == 11 and st["errors"] == 0, st)
+
+    # 点停止：正在卡着的文件也能马上停
+    readproc.child_main = fake_reader.child_main
+    try:
+        ix = indexer.Indexer(dd, S2, isolate=True)
+        threading.Timer(4, ix.stop).start()
+        t0 = time.time()
+        st = ix.run(force=True)
+        check("有文件卡住时点“停止”能很快停下", st["stopped"] and time.time() - t0 < 12, time.time() - t0)
+    finally:
+        readproc.child_main = keep[0]
+
+    # 子进程起不来：自动改回在主程序里读
+    def broken(level):
+        raise readproc.StartError("测试")
+    kr = readproc.Reader
+    readproc.Reader = broken
+    try:
+        st = indexer.Indexer(dd, S2, isolate=True).run(force=True)
+        check("读取子进程起不来时，自动在主程序里读", st["errors"] == 0 and st["text"] == 11, st)
+    finally:
+        readproc.Reader = kr
+
+    # 磁盘快满：停下来并给出看得懂的提示
+    import backend as bk
+    kf = indexer.Indexer.MIN_FREE
+    indexer.Indexer.MIN_FREE = 1 << 60
+    try:
+        indexer.Indexer(dd, S2)._check_disk()
+        msg = ""
+    except RuntimeError as e:
+        msg = bk.friendly(e)
+    finally:
+        indexer.Indexer.MIN_FREE = kf
+    check("磁盘快满时停下并说明原因", "磁盘空间不够" in msg, msg)
+    dd.close()
+
+    # 搜短数字：命中的词太多时退回只匹配完整的词；取消；不重复查
+    rnd = random.Random(3)
+    dd = dbm.DB(os.path.join(tmp, "robust3.db"))
+    for i in range(300):
+        dd.upsert("/x/表%d.csv" % i, 1, 1e9 + i, "表格", "text", None,
+                  "\n".join("%d,%d,金额" % (rnd.randrange(10 ** 8), rnd.randrange(10 ** 8)) for _ in range(1500)), None, 0)
+    dd.upsert("/x/第1季度.txt", 1, 1.0, "文本", "text", None, "编号 1 的记录", None, 0)
+    dd.commit()
+    r = dbm.DB.reader(dd.path)
+    rows, _t, total, ms = r.search("1")
+    check("搜一位数字：有结果、几秒内返回", total >= 1 and ms < 4000, (total, ms))
+    flags = ["1" in x["name"] for x in rows]
+    check("文件名命中的排在只有内容命中的前面", flags == sorted(flags, reverse=True)
+          and "第1季度.txt" in [x["name"] for x in rows], flags[:20])
+    r.PREFIX_SECS = 0.0
+    rows, _t, total, ms = r.search("1", scope="content")
+    check("太慢时退回只找完整的“1”，并告诉界面", r.limited and "第1季度.txt" in [x["name"] for x in rows], (r.limited, total))
+    del r.PREFIX_SECS
+    r.search("13")
+    r.search("金额")
+    check("正常的搜索不受限制", not r.limited)
+    try:
+        r.search("1", cancelled=lambda: True)
+        ok = False
+    except dbm.Cancelled:
+        ok = True
+    check("改了搜索词时，旧的搜索立刻停下", ok and r.search("编号")[2] == 1)
+    check("搜索连接是只读的", r.conn.execute("PRAGMA query_only").fetchone()[0] == 1)
+    r.close()
+    dd.close()
+    sp = dbm.cjk_split("2024年合同ABC甲方")
+    check("汉字切分结果不变", sp.split() == ["2024", "年", "合", "同", "ABC", "甲", "方"], sp)
 
 
 def update_tests(tmp):

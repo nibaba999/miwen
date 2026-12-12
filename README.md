@@ -9,7 +9,7 @@
 ![OCR](https://img.shields.io/badge/OCR-100%25%20%E6%9C%AC%E5%9C%B0-00a870)
 ![许可证](https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-AGPL--3.0-f5a623)
 ![Python](https://img.shields.io/badge/Python-3.11-3776ab?logo=python&logoColor=white)
-![测试](https://img.shields.io/badge/%E8%87%AA%E5%8A%A8%E5%8C%96%E6%B5%8B%E8%AF%95-422%20%E9%A1%B9%E5%85%A8%E7%BB%BF-7b4dff)
+![测试](https://img.shields.io/badge/%E8%87%AA%E5%8A%A8%E5%8C%96%E6%B5%8B%E8%AF%95-438%20%E9%A1%B9%E5%85%A8%E7%BB%BF-7b4dff)
 
 <h3>你的文件，你一喊它就到。</h3>
 
@@ -189,7 +189,7 @@ voidtools 的 Everything 让无数人第一次知道：找文件原来可以**�
 **我的几点体会：**
 
 1. 🗣 **会把问题说清楚，就能做出工具。** 我发现真正难的是想清楚“我到底要什么”，而不是语法。
-2. ✅ **测试是安全带。** AI 写得快，也会写错；有 422 项测试兜底，我每次大改都敢下手。
+2. ✅ **测试是安全带。** AI 写得快，也会写错；有 438 项测试兜底，我每次大改都敢下手。
 3. 📂 **一定要用真文件试。** 测试全绿不代表真好用：一份旧版 .doc 读出一堆乱码，就是我拿自己的真实文件试出来的，后来才有了觅文自己的 Word 97 解析器。
 4. 📏 **用数字说话。** “感觉有点大”变成“35MB → 3.2MB”，“感觉有点慢”变成“105 毫秒”，AI 才知道往哪儿优化，我也才知道它到底改好了没有。
 5. 🧑‍✈️ **方向盘在人手里。** AI 负责写，我负责判断“这是不是我要的”。
@@ -216,7 +216,7 @@ python3.11 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python app.py                  # 运行桌面版
 python devserver.py            # 或在浏览器里打开界面：http://127.0.0.1:8765/
-python tests/run_tests.py      # 422 项全功能自动化测试（用本地假 AI 服务器，不碰真实服务）
+python tests/run_tests.py      # 438 项全功能自动化测试（用本地假 AI 服务器，不碰真实服务）
 ```
 
 每次推送到 `main`，GitHub Actions 会在 Windows、Apple 芯片 Mac、Intel 芯片 Mac 上跑完测试并编译安装包；推送 `v*` 标签时自动发布到 Releases。
@@ -232,6 +232,7 @@ python tests/run_tests.py      # 422 项全功能自动化测试（用本地假 
 | `skills/miwen/` | 通用 Skill（SKILL.md） |
 | `indexer.py` | 扫描文件夹、并行读取 / OCR、增量更新 |
 | `extractors.py` | 各种格式取文字、本地 OCR（组合识别）、按名称跳过 OCR、Word 97 解析 |
+| `readproc.py` | 在单独的子进程里读取文件：卡死、崩溃只跳过那一个文件，不影响界面 |
 | `sysocr.py` | 调用系统自带的文字识别（Windows.Media.Ocr / Mac Vision） |
 | `pinyin.py` / `pinyin_table.txt` | 拼音搜索 |
 | `dupes.py` | 查找重复文件（只读） |

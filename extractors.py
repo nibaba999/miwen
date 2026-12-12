@@ -673,8 +673,8 @@ def _read_old_office_impl(path):
             raise RuntimeError("未找到 Word 或 WPS，无法读取旧版 doc 文件")
         app.Visible = False
         app.DisplayAlerts = 0
-        doc = app.Documents.Open(os.path.abspath(path), ReadOnly=True,
-                                 AddToRecentFiles=False, Visible=False)
+        doc = app.Documents.Open(os.path.abspath(path), ReadOnly=True, PasswordDocument="miwen",   # 有密码的直接报错，不弹看不见的密码框卡住
+                                 ConfirmConversions=False, AddToRecentFiles=False, Visible=False)
         try:
             return doc.Content.Text
         finally:
@@ -723,6 +723,8 @@ def _read_pdf(path, settings):
     skipped = 0
     try:
         for i in range(n_pages):
+            if OCR_HOOK is not None and i % 20 == 19:
+                OCR_HOOK()                        # 页数很多时中途报个到，也让限速生效
             with FITZ_LOCK:
                 page = doc[i]
                 t = page.get_text("text").strip()
