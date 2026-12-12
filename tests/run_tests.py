@@ -313,6 +313,7 @@ def main():
     feature_tests(tmp)
     combo_ocr_tests(tmp)
     robust_tests(tmp)
+    gitee_tests(tmp)
 
     section("5. 输出（复制文件 + Excel 清单 + 压缩包）")
     rows_all = d.get_many(d.all_ids("ext:jpg;png;pdf"))
@@ -872,6 +873,74 @@ def robust_tests(tmp):
     dd.close()
     sp = dbm.cjk_split("2024年合同ABC甲方")
     check("汉字切分结果不变", sp.split() == ["2024", "年", "合", "同", "ABC", "甲", "方"], sp)
+
+
+def gitee_tests(tmp):
+    section("4m. 发布到 Gitee（用本地假服务器，不连真实的 Gitee）")
+    import http.server
+    import re as _re
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+    import gitee_sync as g
+    rels, files, seen = {}, {}, []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def go(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            seen.append((self.command, self.path, self.headers.get("Authorization")))
+            path = self.path.split("?")[0]
+            code, out = 200, None
+            m = _re.search(r"/releases/(\d+)/attach_files(?:/(\d+))?$", path)
+            if m and self.command == "POST":
+                name = _re.search(rb'filename="([^"]+)"', body).group(1).decode()
+                files.setdefault(int(m.group(1)), []).append({"id": len(seen), "name": name, "n": len(body)})
+                out = {}
+            elif m and self.command == "DELETE":
+                files[int(m.group(1))] = [x for x in files[int(m.group(1))] if x["id"] != int(m.group(2))]
+                code = 204
+            elif m:
+                out = files.get(int(m.group(1)), [])
+            elif "/tags/" in path:
+                out = next((r for r in rels.values() if r["tag_name"] == path.rsplit("/", 1)[1]), None)
+            elif self.command == "POST":
+                r = dict(json.loads(body), id=len(rels) + 1)
+                rels[r["id"]] = out = r
+            elif self.command == "PATCH":
+                out = {}
+            else:
+                out = list(rels.values())
+            raw = b"" if code == 204 else json.dumps(out).encode()
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+        do_GET = do_POST = do_PATCH = do_DELETE = go
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    keep = (g.API, g.LIMIT)
+    g.API, g.LIMIT = "http://127.0.0.1:%d" % srv.server_address[1], 1000
+    d = os.path.join(tmp, "gitee")
+    os.makedirs(d)
+    small, big = os.path.join(d, "MiWen-Windows-Setup.exe"), os.path.join(d, "MiWen-Mac-Intel.dmg")
+    with open(small, "wb") as f:
+        f.write(b"x" * 500)
+    with open(big, "wb") as f:
+        f.write(b"x" * 2000)
+    try:
+        for i in range(7):
+            g.release("u/miwen", "T0KEN", "v9.0.%d" % i, "说明", [small, big])
+        n = len(files[7])
+        g.release("u/miwen", "T0KEN", "v9.0.6", "说明", [small, big])
+        check("超过 100M 的不上传，其他照传", [x["name"] for x in files[7]] == ["MiWen-Windows-Setup.exe"], files[7])
+        check("重复运行不会重复建发行版、重复上传", len(rels) == 7 and len(files[7]) == n)
+        g.tidy("u/miwen", "T0KEN", keep=5)
+        check("只保留最近 5 个版本的安装包", [len(files[i]) for i in range(1, 8)] == [0, 0, 1, 1, 1, 1, 1], files)
+        check("令牌不出现在网址里", all("T0KEN" not in p and a == "Bearer T0KEN" for _m, p, a in seen))
+    finally:
+        g.API, g.LIMIT = keep
+        srv.shutdown()
 
 
 def update_tests(tmp):

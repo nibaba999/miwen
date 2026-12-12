@@ -9,7 +9,7 @@
 ![OCR](https://img.shields.io/badge/OCR-100%25%20offline-00a870)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-f5a623)
 ![Python](https://img.shields.io/badge/Python-3.11-3776ab?logo=python&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-438%20passing-7b4dff)
+![Tests](https://img.shields.io/badge/tests-442%20passing-7b4dff)
 
 <h3>Your files come when you call them.</h3>
 
@@ -187,7 +187,7 @@ MiWen is my **vibe coding** experiment. I didn't write the code line by line. I 
 **What I learned:**
 
 1. 🗣 **If you can describe the problem, you can build the tool.** I found the hard part is knowing what you want, not the syntax.
-2. ✅ **Tests are the seatbelt.** AI writes fast and sometimes wrong. With 438 tests behind me, big changes stopped being scary.
+2. ✅ **Tests are the seatbelt.** AI writes fast and sometimes wrong. With 442 tests behind me, big changes stopped being scary.
 3. 📂 **Try it on real files.** Green tests don't mean it works in practice. An old .doc that came out as garbage only turned up when I tried my own real files, and that's why MiWen now has its own Word 97 parser.
 4. 📏 **Talk in numbers.** “Feels big” became “35 MB → 3.2 MB”; “feels slow” became “105 ms”. Numbers tell the AI where to optimize, and tell me whether it actually got better.
 5. 🧑‍✈️ **I keep the steering wheel.** The AI writes the code; I decide whether it's what I actually wanted.
@@ -214,7 +214,7 @@ python3.11 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python app.py                  # desktop app
 python devserver.py            # or open the UI in a browser: http://127.0.0.1:8765/
-python tests/run_tests.py      # 438 end-to-end tests (uses a local fake AI server, never real services)
+python tests/run_tests.py      # 442 end-to-end tests (uses a local fake AI server, never real services)
 ```
 
 Every push to `main` makes GitHub Actions test and build on Windows, Apple-silicon macOS and Intel macOS. Pushing a `v*` tag publishes a Release.

@@ -140,7 +140,7 @@ jobs:
           grep -q "READER OK text 合同金额 1280" readcheck.txt.out
           # 再读一份有文字的 PDF 和一份扫描版 PDF（瘦身以后 PDF 和 OCR 还能用）
           python tests/make_check_files.py
-          for f in readcheck_text.pdf readcheck_scan.pdf; do
+          for f in readcheck_text.pdf IMG_0001.pdf; do
             MIWEN_READCHECK=$f "$APP" || true
             for i in $(seq 1 60); do [ -s $f.out ] && break; sleep 2; done
             cat $f.out; echo
