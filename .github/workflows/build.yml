@@ -297,4 +297,5 @@ jobs:
           git fetch --tags --force
           git fetch origin main
           git checkout -q FETCH_HEAD
+          bash tools/fast_net.sh
           python3 tools/gitee_sync.py release dist/*

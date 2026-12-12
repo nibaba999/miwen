@@ -35,6 +35,7 @@ jobs:
       - name: 同步代码和标签
         run: |
           git fetch --tags --force
+          bash tools/fast_net.sh
           python3 tools/gitee_sync.py code
       - name: 补传安装包
         if: inputs.tag != ''
