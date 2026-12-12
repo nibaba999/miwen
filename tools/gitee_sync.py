@@ -1,0 +1,105 @@
+"""把这次发布同步到 Gitee（国内下载快）：推送代码和标签、建发行版、上传 Windows 安装包。
+由 .github/workflows/build.yml 在 GitHub 发布成功后自动运行。
+
+环境变量：GITEE_TOKEN（Gitee 私人令牌，放在 GitHub 仓库的 Secrets 里）、GITEE_REPO（例如 用户名/miwen）、
+TAG（版本标签）。没有配置令牌时什么也不做。只用到标准库，不打印令牌。
+
+Gitee 免费仓库的限制：单个附件不超过 100M，一个仓库的附件总共不超过 1G。
+所以只传小于 100M 的安装包，并且只保留最近 KEEP 个版本的安装包（更早的去 GitHub 下载）。
+"""
+import json
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+API = os.environ.get("GITEE_API", "https://gitee.com/api/v5")
+LIMIT = 100 * 1000 * 1000
+KEEP = 5
+
+
+def call(method, path, token, data=None, file=None, timeout=60):
+    url = "%s%s" % (API, path)
+    headers = {"Authorization": "Bearer " + token, "User-Agent": "MiWen-Release"}
+    body = None
+    if file:
+        b = uuid.uuid4().hex
+        name = os.path.basename(file)
+        with open(file, "rb") as f:
+            body = (('--%s\r\nContent-Disposition: form-data; name="file"; filename="%s"\r\n'
+                     'Content-Type: application/octet-stream\r\n\r\n') % (b, name)).encode() + f.read() \
+                + ("\r\n--%s--\r\n" % b).encode()
+        headers["Content-Type"] = "multipart/form-data; boundary=" + b
+    elif data is not None:
+        body = json.dumps(data).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read().decode("utf-8")
+            return json.loads(raw) if raw.strip() else None
+    except urllib.error.HTTPError as e:
+        if e.code == 404 and method == "GET":
+            return None
+        raise SystemExit("Gitee 返回错误 %d（%s %s）：%s" % (e.code, method, path, e.read().decode("utf-8", "ignore")[:300]))
+
+
+def push_code(repo, token, tag):
+    """令牌通过环境变量交给 git，不写进网址，也就不会出现在日志里。"""
+    env = dict(os.environ, GITEE_TOKEN=token, GITEE_USER=repo.split("/")[0], GIT_TERMINAL_PROMPT="0")
+    helper = '!f() { echo "username=$GITEE_USER"; echo "password=$GITEE_TOKEN"; }; f'
+    subprocess.run(["git", "-c", "credential.helper=", "-c", "credential.helper=" + helper, "push",
+                    "https://gitee.com/%s.git" % repo, "HEAD:refs/heads/main", "refs/tags/%s" % tag],
+                   env=env, check=True)
+
+
+def release(repo, token, tag, notes, files):
+    base = "/repos/%s/releases" % repo
+    rel = call("GET", "%s/tags/%s" % (base, urllib.parse.quote(tag)), token)
+    data = {"tag_name": tag, "name": "觅文 " + tag, "body": notes, "target_commitish": "main", "prerelease": False}
+    if rel and rel.get("id"):
+        call("PATCH", "%s/%s" % (base, rel["id"]), token, data)
+    else:
+        rel = call("POST", base, token, data)
+    have = {a.get("name") for a in call("GET", "%s/%s/attach_files?per_page=100" % (base, rel["id"]), token) or []}
+    for f in files:
+        name, size = os.path.basename(f), os.path.getsize(f)
+        if name in have:
+            print("已经有了：", name)
+        elif size > LIMIT:
+            print("超过 Gitee 的 100M 限制，不上传：%s（%.0f MB）" % (name, size / 1e6))
+        else:
+            print("上传：%s（%.0f MB）" % (name, size / 1e6), flush=True)
+            call("POST", "%s/%s/attach_files" % (base, rel["id"]), token, file=f, timeout=1800)
+    return rel["id"]
+
+
+def tidy(repo, token, keep=KEEP):
+    """只保留最近几个版本的安装包（发行说明都保留），不超过 1G 的总容量。"""
+    base = "/repos/%s/releases" % repo
+    rels = call("GET", base + "?per_page=100&direction=desc", token) or []
+    rels.sort(key=lambda r: r["id"], reverse=True)
+    for r in rels[keep:]:
+        for a in call("GET", "%s/%s/attach_files?per_page=100" % (base, r["id"]), token) or []:
+            print("移除旧版本的安装包：", r.get("tag_name"), a.get("name"))
+            call("DELETE", "%s/%s/attach_files/%s" % (base, r["id"], a["id"]), token)
+
+
+def main(files):
+    token, repo, tag = (os.environ.get(k, "").strip() for k in ("GITEE_TOKEN", "GITEE_REPO", "TAG"))
+    if not token or not repo:
+        print("没有配置 GITEE_TOKEN / GITEE_REPO，跳过同步到 Gitee")
+        return
+    with open("release-notes.md", encoding="utf-8") as f:
+        notes = f.read()
+    push_code(repo, token, tag)
+    release(repo, token, tag, notes, files)
+    tidy(repo, token)
+    print("完成：https://gitee.com/%s/releases/tag/%s" % (repo, tag))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

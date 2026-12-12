@@ -85,6 +85,20 @@ jobs:
           --collect-all webview
           --icon assets/icon.icns --add-data "webui:webui" --add-data "pinyin_table.txt:." --hidden-import Vision --hidden-import Quartz --add-data "assets/icon.png:assets" app.py
 
+      # 去掉用不到的大文件：视频解码库（不处理视频）、PDF 库自带的 AI 版面模型（不用）。安装包小约三分之一
+      - name: 安装包瘦身
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then D=dist/MiWen; else D=dist/觅文.app; fi
+          du -sh "$D"
+          find "$D" -type f -name 'opencv_videoio_ffmpeg*.dll' -print -delete
+          find "$D" -type f -path '*pymupdf/layout/*' -name '*.onnx' -print -delete
+          find "$D" -type f -path '*pymupdf/mupdf-devel/*' -print -delete
+          if [ "$RUNNER_OS" = "macOS" ]; then codesign --force --deep --sign - "$D" && codesign --verify --deep "$D"; fi
+          du -sh "$D"
+          echo "剩下最大的文件："
+          find "$D" -type f -size +1500k -exec du -k {} + | sort -rn | head -40
+
       # Windows 主程序没有控制台窗口，不能当命令行用；另做一个小的命令行程序 miwen-cli.exe 放在同一文件夹
       - name: 编译命令行（Windows）
         if: runner.os == 'Windows'
@@ -124,6 +138,15 @@ jobs:
           for i in $(seq 1 60); do [ -s readcheck.txt.out ] && break; sleep 2; done
           cat readcheck.txt.out
           grep -q "READER OK text 合同金额 1280" readcheck.txt.out
+          # 再读一份有文字的 PDF 和一份扫描版 PDF（瘦身以后 PDF 和 OCR 还能用）
+          python tests/make_check_files.py
+          for f in readcheck_text.pdf readcheck_scan.pdf; do
+            MIWEN_READCHECK=$f "$APP" || true
+            for i in $(seq 1 60); do [ -s $f.out ] && break; sleep 2; done
+            cat $f.out; echo
+            grep -q "READER OK" $f.out
+            grep -q "1280" $f.out
+          done
 
       # Windows：用 Inno Setup 做成安装程序（Setup.exe），带开始菜单、桌面快捷方式和卸载
       - name: 做安装程序（Windows）
@@ -178,3 +201,14 @@ jobs:
           files: |
             dist/*.exe
             dist/*.dmg
+      # 同步到 Gitee（国内下载快）。没配置令牌就自动跳过；失败不影响 GitHub 上的发布
+      - name: 同步到 Gitee
+        continue-on-error: true
+        timeout-minutes: 45
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_REPO: ${{ vars.GITEE_REPO }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          git fetch --unshallow --tags || true
+          python3 tools/gitee_sync.py dist/*.exe dist/*.dmg
