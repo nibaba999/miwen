@@ -25,7 +25,10 @@ UninstallDisplayIcon={app}\MiWen.exe
 UninstallDisplayName=觅文
 OutputDir=..\out
 OutputBaseFilename=MiWen-Windows-Setup
-Compression=lzma2/max
+; 字典 128MB：主程序和命令行小程序里相同的文件只占一份
+Compression=lzma2/ultra64
+LZMAUseSeparateProcess=yes
+LZMADictionarySize=131072
 SolidCompression=yes
 WizardStyle=modern
 WizardSizePercent=110

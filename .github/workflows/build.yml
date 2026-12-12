@@ -70,6 +70,7 @@ jobs:
         run: >
           pyinstaller --noconfirm --clean --windowed --name MiWen
           --collect-all rapidocr_onnxruntime --collect-all winrt
+          --exclude-module tkinter --exclude-module setuptools --exclude-module pip --exclude-module matplotlib --exclude-module win32ui --exclude-module Pythonwin
           --hidden-import win32com.client --hidden-import pythoncom
           --hidden-import anthropic --hidden-import olefile --collect-submodules watchdog
           --collect-all webview --collect-all clr_loader --hidden-import clr
@@ -93,7 +94,10 @@ jobs:
           du -sh "$D"
           find "$D" -type f -name 'opencv_videoio_ffmpeg*.dll' -print -delete
           find "$D" -type f -path '*pymupdf/layout/*' -name '*.onnx' -print -delete
-          find "$D" -type f -path '*pymupdf/mupdf-devel/*' -print -delete
+          find "$D" -type f -path '*pymupdf/mupdf-devel/*' -delete
+          find "$D" -type f -path '*cv2/data/*' -name '*.xml' -delete          # 人脸识别数据
+          find "$D" -type f -name '_avif.*.pyd' -print -delete
+          find "$D" -type f \( -name 'mfc140u.dll' -o -path '*pythonwin/*' \) -print -delete
           if [ "$RUNNER_OS" = "macOS" ]; then codesign --force --deep --sign - "$D" && codesign --verify --deep "$D"; fi
           du -sh "$D"
           echo "剩下最大的文件："
@@ -158,6 +162,7 @@ jobs:
           # 安装界面用中文：语言文件 installer/ChineseSimplified.isl 来自 Inno Setup 6.7.1 官方仓库
           & $iscc "/DAppVer=$ver" installer/miwen.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "安装包大小：{0:N1} MB" -f ((Get-Item out/MiWen-Windows-Setup.exe).Length / 1e6)
           Move-Item out/MiWen-Windows-Setup.exe "${{ matrix.asset }}"
 
       # Mac：做成 .dmg，打开后把“觅文”拖进“应用程序”即可
