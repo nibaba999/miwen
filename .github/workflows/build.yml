@@ -244,7 +244,7 @@ jobs:
           mkdir -p dmg
           ditto dist/觅文.app dmg/觅文.app
           ln -s /Applications dmg/Applications
-          hdiutil create -volname "觅文" -srcfolder dmg -ov -format UDZO "${{ matrix.asset }}"
+          hdiutil create -volname "觅文" -srcfolder dmg -ov -format ULMO "${{ matrix.asset }}"
 
       - name: 上传编译结果
         uses: actions/upload-artifact@v4
@@ -271,6 +271,11 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: 生成校验文件
+        run: |
+          python3 tools/gitee_sync.py sums dist/*
+          mv SHA256SUMS.txt dist/
+          cat dist/SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           name: 觅文 ${{ github.ref_name }}
@@ -278,14 +283,18 @@ jobs:
           files: |
             dist/*.exe
             dist/*.dmg
+            dist/SHA256SUMS.txt
       # 同步到 Gitee（国内下载快）。没配置令牌就自动跳过；失败不影响 GitHub 上的发布
       - name: 同步到 Gitee
         continue-on-error: true
         timeout-minutes: 45
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          GITEE_REPO: ${{ vars.GITEE_REPO }}
+          GITEE_REPO: general-he/miwen
           TAG: ${{ github.ref_name }}
         run: |
-          git fetch --unshallow --tags || true
-          python3 tools/gitee_sync.py dist/*.exe dist/*.dmg
+          git fetch --unshallow || true
+          git fetch --tags --force
+          git fetch origin main
+          git checkout -q FETCH_HEAD
+          python3 tools/gitee_sync.py release dist/*

@@ -938,6 +938,8 @@ def gitee_tests(tmp):
         check("重复运行不会重复建发行版、重复上传", len(rels) == 7 and len(files[7]) == n)
         g.tidy("u/miwen", "T0KEN", keep=5)
         check("只保留最近 5 个版本的安装包", [len(files[i]) for i in range(1, 8)] == [0, 0, 1, 1, 1, 1, 1], files)
+        sm = g.sums([small])
+        check("校验文件：sha256sum 格式，带大小", sm.startswith("# 500 MiWen-Windows-Setup.exe\n") and sm.endswith("  MiWen-Windows-Setup.exe\n"))
         check("令牌不出现在网址里", all("T0KEN" not in p and a == "Bearer T0KEN" for _m, p, a in seen))
     finally:
         g.API, g.LIMIT = keep
@@ -1090,15 +1092,15 @@ def component_tests(tmp):
         check("组件：安装时可以跳过", code == 1 and line.startswith("fail|") and not C.ready(), line)
         rel = {"tag_name": "v9", "assets": [{"name": "MiWen-Windows-Setup.exe", "browser_download_url": "a", "size": 1},
                                              {"name": "MiWen-Windows-Online-Setup.exe", "browser_download_url": "b", "size": 1}]}
-        fl = updater.fetch_latest
-        updater.fetch_latest = lambda api: rel
+        fl = updater._fetch_both
+        updater._fetch_both = lambda: {"GitHub": rel}
         try:
-            a = updater.check("1", suffix=("-Windows-Online-Setup.exe", "-Windows-Setup.exe"))["asset"]["url"]
-            b = updater.check("1", suffix="-Windows-Setup.exe")["asset"]["url"]
+            a = updater.check("1", suffix=("-Windows-Online-Setup.exe", "-Windows-Setup.exe"))["asset"]["urls"][0][1]
+            b = updater.check("1", suffix="-Windows-Setup.exe")["asset"]["urls"][0][1]
             rel["assets"].pop()
-            c = updater.check("1", suffix=("-Windows-Online-Setup.exe", "-Windows-Setup.exe"))["asset"]["url"]
+            c = updater.check("1", suffix=("-Windows-Online-Setup.exe", "-Windows-Setup.exe"))["asset"]["urls"][0][1]
         finally:
-            updater.fetch_latest = fl
+            updater._fetch_both = fl
         check("组件：在线版用在线安装包更新，没有时用完整版", (a, b, c) == ("b", "a", "a"), (a, b, c))
     finally:
         C.SOURCES, C._ready, C.rank_sources = keep[0], keep[1], keep[2]
@@ -1135,25 +1137,71 @@ def update_tests(tmp):
             self.close()
 
     body = {"data": payload}
+    ge = "https://gitee.com/general-he/miwen/releases/download/v9.0.0/"
+    rel2 = {"tag_name": "v9.0.0", "name": "觅文 v9.0.0", "body": "改了很多", "created_at": "2030-01-02T00:00:00+08:00",
+            "assets": [{"name": "MiWen-Windows-Setup.exe", "browser_download_url": ge + "MiWen-Windows-Setup.exe"},
+                       {"name": "SHA256SUMS.txt", "browser_download_url": ge + "SHA256SUMS.txt"},
+                       {"name": "v9.0.0.zip", "browser_download_url": "https://gitee.com/general-he/miwen/archive/v9.0.0.zip"}]}
+    api = {updater.API: rel, updater.GITEE_API: rel2,
+           "sums": "# %d MiWen-Windows-Setup.exe\n%s  MiWen-Windows-Setup.exe\n" % (len(payload), sha)}
+    broken, evil = set(), {}
     real_open = updater._open
     seen = []
 
     def fake_open(url, timeout=20):
         updater._check_url(url)
         seen.append(url)
-        if url == updater.API:
-            return Resp(_json.dumps(rel).encode(), url)
-        return Resp(body["data"], url)
+        if url in (updater.API, updater.GITEE_API):
+            d = api.get(url)
+            if d is None:
+                raise OSError("timed out")
+            return Resp(_json.dumps(d).encode(), url)
+        if url.endswith("SHA256SUMS.txt"):
+            return Resp(api["sums"].encode(), url)
+        if url in broken:
+            raise OSError("connection reset")
+        return Resp(evil.get(url) or body["data"], url)
     updater._open = fake_open
     try:
         info = updater.check("1.3.0", suffix="-Windows-Setup.exe")
         check("检查更新：认出新版本 v9.0.0", info["newer"] and info["latest"] == "v9.0.0")
         check("检查更新：挑中这台电脑对应的安装包和校验值", info["asset"] and info["asset"]["name"] == "MiWen-Windows-Setup.exe" and info["asset"]["sha256"] == sha)
-        check("检查更新：只连接 GitHub 的固定地址", seen == [updater.API])
+        check("检查更新：只连接 GitHub 和 Gitee 的固定地址", sorted(seen) == sorted([updater.API, updater.GITEE_API]), seen)
+        check("双端更新：两边都有时列出两个下载地址", [u[0] for u in info["asset"]["urls"]] == ["GitHub", "Gitee"])
+        gh_url, ge_url = (u[1] for u in info["asset"]["urls"])
+        broken.add(gh_url)
+        p2 = updater.download(info["asset"], os.path.join(tmp, "upd_ge"))
+        check("双端更新：GitHub 下载失败时改用 Gitee", open(p2, "rb").read() == payload)
+        broken.clear()
+        broken.add(ge_url)
+        p2 = updater.download(info["asset"], os.path.join(tmp, "upd_gh"))
+        check("双端更新：Gitee 下载失败时改用 GitHub", open(p2, "rb").read() == payload)
+        broken.clear()
+        rank = updater._rank
+        updater._rank = lambda u: sorted(u, key=lambda x: x[0] != "Gitee")
+        evil[ge_url] = payload[:-1] + b"X"
+        p2 = updater.download(info["asset"], os.path.join(tmp, "upd_ev"))
+        check("双端更新：Gitee 上的文件被换过就不用，改用 GitHub", open(p2, "rb").read() == payload)
+        evil.clear()
+        updater._rank = rank
+        api[updater.API] = None
+        g = updater.check("1.3.0", suffix="-Windows-Setup.exe")
+        check("双端更新：连不上 GitHub 时只用 Gitee，校验值来自 SHA256SUMS.txt", g["newer"] and g["sources"] == ["Gitee"]
+              and g["asset"]["sha256"] == sha and g["asset"]["size"] == len(payload) and g["page"] == updater.GITEE_PAGE, g)
+        sums0, api["sums"] = api["sums"], "没有"
+        check("双端更新：只有 Gitee 又没有校验值时不提供安装", updater.check("1.3.0", suffix="-Windows-Setup.exe")["asset"] is None)
+        api["sums"] = sums0
+        api[updater.API] = dict(rel, tag_name="v8.0.0")
+        g = updater.check("1.3.0", suffix="-Windows-Setup.exe")
+        check("双端更新：两边版本不同时取新的那边", g["latest"] == "v9.0.0" and [u[0] for u in g["asset"]["urls"]] == ["Gitee"], g)
+        api[updater.API], api[updater.GITEE_API] = rel, None
+        g = updater.check("1.3.0", suffix="-Windows-Setup.exe")
+        check("双端更新：连不上 Gitee 时照常用 GitHub", g["newer"] and [u[0] for u in g["asset"]["urls"]] == ["GitHub"])
+        api[updater.GITEE_API] = rel2
         old = updater.check("9.0.0", suffix="-Windows-Setup.exe")
         check("已是最新版本时不提示更新", not old["newer"])
         legacy = dict(rel, assets=[dict(rel["assets"][0], name="WenSuo-Windows-Setup.exe")])
-        updater._open = lambda url, timeout=20: Resp(_json.dumps(legacy).encode(), url)
+        updater._open = lambda url, timeout=20: Resp(_json.dumps(legacy if url == updater.API else {}).encode(), url)
         check("旧名字（文索）的安装包也能认出来", updater.check("1.0", suffix="-Windows-Setup.exe")["asset"]["name"] == "WenSuo-Windows-Setup.exe")
         updater._open = fake_open
         dd = os.path.join(tmp, "upd")
@@ -1175,11 +1223,11 @@ def update_tests(tmp):
             cancelled = "取消" in str(e)
         check("下载可以取消", cancelled)
         try:
-            updater.download(dict(info["asset"], url="https://evil.example.com/a.exe"), os.path.join(tmp, "upd4"))
+            updater.download(dict(info["asset"], urls=[("x", "https://evil.example.com/a.exe")]), os.path.join(tmp, "upd4"))
             refused = False
         except updater.UpdateError:
             refused = True
-        check("不是 GitHub 的下载地址一律拒绝", refused)
+        check("不是 GitHub 或 Gitee 的下载地址一律拒绝", refused)
         try:
             updater._check_url("http://github.com/nibaba999/miwen")
             refused = False

@@ -1,0 +1,48 @@
+# 把代码同步到 Gitee（https://gitee.com/general-he/miwen，国内访问快）。
+#   - 每次推送到 main 或推送版本标签，自动同步代码和标签。
+#   - 安装包由 build.yml 在发布成功后同步；万一那次没成功，可以在 Actions 页面手动运行本流程并填上版本标签补传。
+# 需要仓库 Secrets 里有 GITEE_TOKEN（Gitee 私人令牌，权限 projects）；没有就自动跳过。
+name: 同步到 Gitee
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 要补传安装包的版本标签，例如 v1.8.0；留空 = 只同步代码
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitee-sync
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+      GITEE_REPO: general-he/miwen
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: 同步代码和标签
+        run: |
+          git fetch --tags --force
+          python3 tools/gitee_sync.py code
+      - name: 补传安装包
+        if: inputs.tag != ''
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir dist
+          gh release download "$TAG" -D dist
+          gh release view "$TAG" --json body --jq .body > release-notes.md
+          python3 tools/gitee_sync.py release dist/*

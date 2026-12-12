@@ -904,7 +904,7 @@ class Backend:
                     auto=bool(self.settings.get("auto_check_update", True)))
 
     def update_check(self, quiet=False):
-        """到 GitHub 看最新版本。quiet=True 是启动后的自动检查：只在有新版本时提醒。"""
+        """到 GitHub 和 Gitee 看最新版本。quiet=True 是启动后的自动检查：只在有新版本时提醒。"""
         import agent
         try:
             info = updater.check(agent.VERSION)
@@ -1063,11 +1063,11 @@ class Backend:
         return self.open_any(d)
 
     def update_open_page(self):
-        """用浏览器打开觅文在 GitHub 上的下载页（地址固定，不接受外部传入）。"""
+        """用浏览器打开觅文在 GitHub（或 Gitee）上的下载页（地址固定，不接受外部传入）。"""
         import webbrowser
         info = self.upd.get("info") or {}
         url = info.get("page") or updater.PAGE
-        if not url.startswith("https://github.com/" + updater.REPO + "/"):
+        if not url.startswith(("https://github.com/" + updater.REPO + "/", updater.GITEE_PAGE)):
             url = updater.PAGE
         webbrowser.open(url)
         return {"ok": True}

@@ -19,9 +19,10 @@
 - 这些文字如何处理，受你所选服务商的隐私政策约束。
 
 ### 2. 检查新版本（可以关闭）
-觅文每天最多访问一次 GitHub（`api.github.com`），读取觅文最新发布的版本号。你点“下载并安装”时，再从 GitHub 下载安装包。
-- 这个请求不包含任何文件、搜索内容或个人信息。和访问任何网站一样，GitHub 会看到你的网络地址（IP）。
+觅文每天最多各访问一次 GitHub（`api.github.com`）和 Gitee（`gitee.com`），读取觅文最新发布的版本号。你点“下载并安装”时，再从两者中更快的一边下载安装包。
+- 这个请求不包含任何文件、搜索内容或个人信息。和访问任何网站一样，GitHub 和 Gitee 会看到你的网络地址（IP）。
 - 关闭方法：设置 → 常规 → 关掉“自动检查新版本”。关掉后，只有你手动点“检查更新”时才会联网。
+- Gitee 的条款和隐私说明：https://gitee.com/terms
 - GitHub 的隐私政策：https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
 
 ### 3. 下载文字识别组件（只有 Windows 在线安装版）
@@ -54,7 +55,7 @@ MiWen is a file search tool that runs on your own computer. It has no server, co
 **MiWen connects to the network in only three cases:**
 
 1. **AI features (off by default).** Only after you add an AI provider in Settings → AI models, and only when you actively use an AI feature, MiWen sends the **text** of the relevant files to **the provider you chose**. It sends text only, never files or images. ID card numbers, phone numbers, bank card numbers, email addresses and landline numbers are masked before sending; names are not. The provider's own privacy policy applies to that text.
-2. **Update check (can be turned off).** At most once a day, MiWen asks GitHub (`api.github.com`) for the latest release version, and downloads the installer from GitHub only when you click "Download and install". No files, search terms or personal information are sent; as with any website, GitHub sees your IP address. Turn it off in Settings → General → "Check for new versions automatically"; MiWen then connects only when you click "Check for updates". [GitHub's privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
+2. **Update check (can be turned off).** At most once a day, MiWen asks GitHub (`api.github.com`) and Gitee (`gitee.com`) for the latest release version, and downloads the installer from whichever is faster only when you click "Download and install". No files, search terms or personal information are sent; as with any website, GitHub and Gitee see your IP address. Turn it off in Settings → General → "Check for new versions automatically"; MiWen then connects only when you click "Check for updates". [GitHub's privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement).
 3. **OCR components (Windows online installer only).** The online installer downloads the OCR files during setup (or when you click "Download now" in Settings) from public package mirrors: Tsinghua University (`pypi.tuna.tsinghua.edu.cn`), Alibaba Cloud (`mirrors.aliyun.com`) or Python's official host (`files.pythonhosted.org`). It first fetches a small piece from each to pick the fastest. No files, search terms or personal information are sent; these sites see your IP address. Every file is checked against a SHA-256 hash. To avoid this, use the full installer or click "Skip" during setup.
 
 **Problem log.** MiWen keeps a local log in the `logs` folder of its data folder: start-up, errors and a summary of each indexing run. It may contain paths of files that failed to read, but no file contents or searches, and it is never sent anywhere automatically. “Settings → General → Export problem report” zips the log, basic system info and your settings (with API keys replaced by `***`) onto your desktop; whether and to whom you send it is up to you.

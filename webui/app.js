@@ -1076,7 +1076,7 @@ function bindStatusCard() {
 
 // ================= 设置 =================
 const GENERAL = [
-  ["auto_check_update", "bool", "自动检查新版本", "每天最多到 GitHub 看一次，有新版本时提醒你；只看不装，装不装由你决定"],
+  ["auto_check_update", "bool", "自动检查新版本", "每天最多到 GitHub 和 Gitee 看一次，有新版本时提醒你；只看不装，装不装由你决定"],
   ["run_in_background", "bool", "关闭窗口后在后台继续运行", "实时监控不中断。Windows 点任务栏右下角的觅文图标、Mac 点程序坞图标就能打开；要彻底退出，Windows 右键托盘图标选“退出觅文”，Mac 按 ⌘Q"],
   ["realtime_watch", "bool", "实时监控文件变化", "新建、修改、删除、改名后几秒内自动更新索引"],
   ["ocr_enabled", "bool", "识别图片和扫描件里的文字（本机 OCR）", "完全在本机进行，不联网"],
@@ -1253,21 +1253,21 @@ async function renderUpdate(fresh = false) {
       <small class="muted" style="display:block;margin-top:6px">觅文会先退出，安装完成后自动打开新版本。索引和设置都会保留。</small>`;
   } else if (info && info.newer) {
     const a = info.asset;
-    main = `<div><b>发现新版本 ${esc(info.latest)}</b> <span class="muted small">${esc(info.published)} 发布${a ? " · " + fmtMB(a.size) : ""}</span></div>
+    main = `<div><b>发现新版本 ${esc(info.latest)}</b> <span class="muted small">${esc(info.published)} 发布${a && a.size ? " · " + fmtMB(a.size) : ""}</span></div>
       <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
         ${u.can_install && a ? `<button class="btn primary" id="updGet">下载并安装</button>` : ""}
         <button class="btn${u.can_install && a ? "" : " primary"}" id="updPage">打开下载页</button>
         <button class="btn ghost" id="updNotes">看看更新了什么</button></div>
       ${u.can_install ? "" : `<small class="muted" style="display:block;margin-top:6px">从源码运行时不能自动安装，请到下载页下载。</small>`}`;
   } else if (info) {
-    main = `<div>✅ 已是最新版本 <span class="muted small">（GitHub 上最新的是 ${esc(info.latest)}）</span></div>
+    main = `<div>✅ 已是最新版本 <span class="muted small">（${esc((info.sources || ["GitHub"]).join("、"))} 上最新的是 ${esc(info.latest)}）</span></div>
       <div class="row" style="gap:8px;margin-top:10px"><button class="btn" id="updCheck">再检查一次</button></div>`;
   } else {
     main = `<div class="row" style="gap:8px"><button class="btn" id="updCheck">检查更新</button></div>`;
   }
   box.innerHTML = `<div class="muted small" style="margin-bottom:8px">当前版本：<b>v${esc(u.current)}</b></div>${main}
     ${u.error ? `<div class="small" style="color:var(--red);margin-top:8px">${esc(u.error)}</div>` : ""}
-    <small class="muted" style="display:block;margin-top:8px">只连接 GitHub 查看和下载觅文的正式版本，不上传任何文件或个人信息；下载的安装包会核对校验值，对不上不会安装。</small>`;
+    <small class="muted" style="display:block;margin-top:8px">只连接 GitHub 和 Gitee 查看觅文的正式版本，自动从更快的一边下载，不上传任何文件或个人信息；下载的安装包会核对校验值，对不上不会安装。</small>`;
   const on = (id, f) => { const b = $("#" + id); if (b) b.onclick = f; };
   on("updCheck", async (ev) => {
     ev.target.disabled = true; ev.target.innerHTML = `<span class="spin s"></span> 正在检查…`;

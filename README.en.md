@@ -9,7 +9,7 @@
 ![OCR](https://img.shields.io/badge/OCR-100%25%20offline-00a870)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-f5a623)
 ![Python](https://img.shields.io/badge/Python-3.11-3776ab?logo=python&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-456%20passing-7b4dff)
+![Tests](https://img.shields.io/badge/tests-465%20passing-7b4dff)
 
 <h3>Your files come when you call them.</h3>
 
@@ -117,13 +117,13 @@ Measured on an M2 laptop with 33,000 documents (130 MB of text):
 
 - **Never modifies**: read-only. Your original files are never moved, renamed, edited or deleted.
 - **Never uploads**: indexing, OCR and search all run locally. Your files and images **never** leave your computer.
-- **Never overshares**: file text is sent only when you use an AI feature, to the provider you chose, with ID numbers, phone numbers, bank cards and emails masked first. Apart from that, MiWen only asks GitHub for the latest version at most once a day (no personal data; can be turned off in Settings).
+- **Never overshares**: file text is sent only when you use an AI feature, to the provider you chose, with ID numbers, phone numbers, bank cards and emails masked first. Apart from that, MiWen only asks GitHub and Gitee for the latest version at most once a day (no personal data; can be turned off in Settings).
 
 Full details: **[Privacy policy](PRIVACY.md#english)**.
 
 ## ⬇️ Download
 
-One click starts the download. All versions live under **[Releases](../../releases/latest)**:
+One click starts the download. All versions live under **[Releases](https://github.com/nibaba999/miwen/releases/latest)**. In mainland China, the **[Gitee mirror](https://gitee.com/general-he/miwen/releases)** is faster (same files, installers under 100 MB); in-app updates pick the faster side automatically.
 
 | System | Installer | How to install |
 |---|---|---|
@@ -188,7 +188,7 @@ MiWen is my **vibe coding** experiment. I didn't write the code line by line. I 
 **What I learned:**
 
 1. 🗣 **If you can describe the problem, you can build the tool.** I found the hard part is knowing what you want, not the syntax.
-2. ✅ **Tests are the seatbelt.** AI writes fast and sometimes wrong. With 456 tests behind me, big changes stopped being scary.
+2. ✅ **Tests are the seatbelt.** AI writes fast and sometimes wrong. With 465 tests behind me, big changes stopped being scary.
 3. 📂 **Try it on real files.** Green tests don't mean it works in practice. An old .doc that came out as garbage only turned up when I tried my own real files, and that's why MiWen now has its own Word 97 parser.
 4. 📏 **Talk in numbers.** “Feels big” became “35 MB → 3.2 MB”; “feels slow” became “105 ms”. Numbers tell the AI where to optimize, and tell me whether it actually got better.
 5. 🧑‍✈️ **I keep the steering wheel.** The AI writes the code; I decide whether it's what I actually wanted.
@@ -215,7 +215,7 @@ python3.11 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python app.py                  # desktop app
 python devserver.py            # or open the UI in a browser: http://127.0.0.1:8765/
-python tests/run_tests.py      # 456 end-to-end tests (uses a local fake AI server, never real services)
+python tests/run_tests.py      # 465 end-to-end tests (uses a local fake AI server, never real services)
 ```
 
 Every push to `main` makes GitHub Actions test and build on Windows, Apple-silicon macOS and Intel macOS. Pushing a `v*` tag publishes a Release.

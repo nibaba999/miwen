@@ -10,6 +10,8 @@
 | 🍎 **Mac，Apple 芯片**（M1 / M2 / M3 / M4…） | **MiWen-Mac-AppleSilicon.dmg** | 双击打开，把“觅文”拖进“应用程序” |
 | 🍏 **Mac，Intel 芯片**（大约 2020 年以前的 Mac） | **MiWen-Mac-Intel.dmg** | 同上 |
 
+**下载慢？** 两个发布页的文件完全一样，哪边快用哪边：[Gitee（国内快）](https://gitee.com/general-he/miwen/releases) · [GitHub](https://github.com/nibaba999/miwen/releases)。Gitee 单个文件最大 100M，超过的安装包只在 GitHub 上。
+
 **不知道自己的 Mac 是哪种芯片？** 点屏幕左上角的  →“关于本机”：
 - “芯片”一栏写着 **Apple M…** → 下载 AppleSilicon
 - “处理器”一栏写着 **Intel** → 下载 Intel

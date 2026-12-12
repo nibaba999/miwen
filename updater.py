@@ -1,7 +1,8 @@
-"""在线更新：到 GitHub 上觅文的 Release 页查看有没有新版本，下载对应的安装包并校验，然后替换安装。
+"""在线更新：同时到 GitHub 和 Gitee 上觅文的发布页查看有没有新版本，从更快的一边下载安装包，校验后替换安装。
 
-只连接 GitHub（api.github.com 和它的下载地址），只发送一个普通的“查看最新版本”请求，不发送任何文件或个人信息。
-下载的安装包会核对 GitHub 给出的 SHA-256 校验值，对不上就不安装。
+只连接 GitHub、Gitee 和它们的下载地址，只发送一个普通的“查看最新版本”请求，不发送任何文件或个人信息。
+两边是同一份安装包。下载后核对 SHA-256，对不上就不安装：优先用 GitHub 给出的校验值；
+连不上 GitHub 时，用 Gitee 发布页里的 SHA256SUMS.txt。没有校验值的安装包一律不用。
 """
 import hashlib
 import json
@@ -12,6 +13,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -19,8 +21,14 @@ import urllib.request
 REPO = "nibaba999/miwen"
 API = "https://api.github.com/repos/%s/releases/latest" % REPO
 PAGE = "https://github.com/%s/releases/latest" % REPO
+GITEE_REPO = "general-he/miwen"
+GITEE_API = "https://gitee.com/api/v5/repos/%s/releases/latest" % GITEE_REPO
+GITEE_PAGE = "https://gitee.com/%s/releases" % GITEE_REPO
+SUMS = "SHA256SUMS.txt"
+PROBE_BYTES, PROBE_SECS = 256 * 1024, 8
 ALLOWED_HOSTS = ("github.com", "api.github.com", "objects.githubusercontent.com",
-                 "release-assets.githubusercontent.com", "github-releases.githubusercontent.com")
+                 "release-assets.githubusercontent.com", "github-releases.githubusercontent.com",
+                 "gitee.com")          # gitee.com 包括它的下载服务器 foruda.gitee.com
 IS_WIN = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 
@@ -61,51 +69,154 @@ def can_install():
 def _check_url(url):
     host = urllib.parse.urlparse(url).hostname or ""
     if urllib.parse.urlparse(url).scheme != "https" or not any(host == h or host.endswith("." + h) for h in ALLOWED_HOSTS):
-        raise UpdateError("下载地址不是 GitHub：%s" % url)
+        raise UpdateError("下载地址不是 GitHub 或 Gitee：%s" % url)
 
 
 def _open(url, timeout=20):
     _check_url(url)
-    req = urllib.request.Request(url, headers={"User-Agent": "MiWen-Updater", "Accept": "application/vnd.github+json"})
+    req = urllib.request.Request(url, headers={"User-Agent": "MiWen-Updater", "Accept": "application/vnd.github+json, */*"})
     return urllib.request.urlopen(req, timeout=timeout)
 
 
 def fetch_latest(api=API):
-    """读取 GitHub 上最新的正式版。"""
+    """读取一个发布页上最新的正式版。"""
+    with _open(api) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _fetch_both():
+    """同时问 GitHub 和 Gitee，返回 {"GitHub": 发布信息, "Gitee": …}；连不上的一边不在里面。"""
+    got, errs = {}, {}
+
+    def ask(name, api):
+        try:
+            d = fetch_latest(api)
+            if d.get("tag_name"):
+                got[name] = d
+        except Exception as e:
+            errs[name] = str(getattr(e, "reason", None) or e)
+    ts = [threading.Thread(target=ask, args=x, daemon=True) for x in (("GitHub", API), ("Gitee", GITEE_API))]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(25)
+    if not got:
+        raise UpdateError("连不上 GitHub 和 Gitee（%s）。可以稍后再试，或直接打开下载页。" % (errs.get("GitHub") or "没有回应"))
+    return dict(got)
+
+
+def _pick(d, suffix):
+    """发布信息里适合这台电脑的安装包（suffix 可以是几个，按先后顺序挑）。"""
+    for x in (suffix,) if isinstance(suffix, str) else suffix:
+        for a in d.get("assets") or []:
+            if x and (a.get("name") or "").endswith(x) and a.get("browser_download_url"):
+                return a
+    return None
+
+
+def _read_sums(d):
+    """读取发布页里的 SHA256SUMS.txt → {文件名: (校验值, 大小)}。"""
+    a = _pick(d, SUMS)
+    if a is None:
+        return {}
     try:
-        with _open(api) as r:
-            d = json.loads(r.read().decode("utf-8"))
-    except UpdateError:
-        raise
-    except Exception as e:
-        raise UpdateError("连不上 GitHub（%s）。可以稍后再试，或直接打开下载页。" % (getattr(e, "reason", None) or e))
-    return d
+        with _open(a["browser_download_url"]) as r:
+            _check_url(r.geturl())
+            text = r.read(100_000).decode("utf-8", "replace")
+    except Exception:
+        return {}
+    sha, size = {}, {}
+    for line in text.splitlines():
+        m = re.match(r"([0-9a-fA-F]{64})\s+\*?(\S+)$", line.strip())
+        n = re.match(r"# (\d+) (\S+)$", line.strip())
+        if m:
+            sha[m.group(2)] = m.group(1).lower()
+        elif n:
+            size[n.group(2)] = int(n.group(1))
+    return {k: (v, size.get(k, 0)) for k, v in sha.items()}
 
 
-def check(current, api=API, suffix=None):
-    """返回 dict(current, latest, newer, notes, page, published, asset={name,size,url,sha256})。"""
-    d = fetch_latest(api)
+def check(current, suffix=None):
+    """返回 dict(current, latest, newer, notes, page, published, asset={name,size,sha256,urls})。
+    urls 是 [(来源, 下载地址)]：两边都有同一版本时有两个，下载时挑快的。"""
+    both = _fetch_both()
     suffix = asset_suffix() if suffix is None else suffix
+    latest = max((d["tag_name"] for d in both.values()), key=parse_version)
+    same = {k: d for k, d in both.items() if parse_version(d["tag_name"]) == parse_version(latest)}
+    gh, ge = same.get("GitHub"), same.get("Gitee")
     asset = None
-    wanted = [x for x in ((suffix,) if isinstance(suffix, str) else suffix) if x]
-    cands = [a for x in wanted for a in d.get("assets") or [] if a.get("name", "").endswith(x)]
-    for a in cands[:1]:
-        if a.get("browser_download_url"):
-            dig = a.get("digest") or ""
-            asset = {"name": a["name"], "size": a.get("size") or 0, "url": a.get("browser_download_url"),
-                     "sha256": dig.split(":", 1)[1] if dig.startswith("sha256:") else ""}
-            break
-    latest = d.get("tag_name") or ""
+    a = _pick(gh, suffix) if gh else None
+    if a:
+        dig = a.get("digest") or ""
+        asset = {"name": a["name"], "size": a.get("size") or 0, "urls": [("GitHub", a["browser_download_url"])],
+                 "sha256": dig.split(":", 1)[1].lower() if dig.startswith("sha256:") else ""}
+    if ge:
+        b = _pick(ge, asset["name"] if asset else suffix)
+        if b and asset and asset["sha256"]:
+            asset["urls"].append(("Gitee", b["browser_download_url"]))      # 用 GitHub 的校验值核对 Gitee 的文件
+        elif b and not asset:
+            sha, size = _read_sums(ge).get(b["name"], ("", 0))
+            if sha:
+                asset = {"name": b["name"], "size": size, "urls": [("Gitee", b["browser_download_url"])], "sha256": sha}
+    d = gh or ge
     return {"current": current, "latest": latest, "newer": is_newer(latest, current),
-            "name": d.get("name") or latest, "notes": d.get("body") or "", "page": d.get("html_url") or PAGE,
-            "published": (d.get("published_at") or "")[:10], "asset": asset,
-            "can_install": can_install() and asset is not None}
+            "name": d.get("name") or latest, "notes": d.get("body") or "",
+            "page": (d.get("html_url") or PAGE) if gh else GITEE_PAGE,
+            "published": (d.get("published_at") or d.get("created_at") or "")[:10], "asset": asset,
+            "sources": sorted(same), "can_install": can_install() and asset is not None}
+
+
+def _rank(urls):
+    """几个下载地址各试下一小段，快的排前面；连不上的排最后。"""
+    if len(urls) < 2:
+        return list(urls)
+    speed = {}
+
+    def probe(i, url):
+        t0 = time.time()
+        try:
+            with _open(url, timeout=PROBE_SECS) as r:
+                _check_url(r.geturl())
+                n = 0
+                while n < PROBE_BYTES and time.time() - t0 < PROBE_SECS:
+                    b = r.read(32 * 1024)
+                    if not b:
+                        break
+                    n += len(b)
+                    speed[i] = n / max(0.001, time.time() - t0)
+        except Exception:
+            speed.pop(i, None)
+    ts = [threading.Thread(target=probe, args=(i, u[1]), daemon=True) for i, u in enumerate(urls)]
+    for t in ts:
+        t.start()
+    t_end = time.time() + PROBE_SECS
+    for t in ts:
+        t.join(max(0, t_end - time.time()))
+    got = dict(speed)
+    return [urls[i] for i in sorted(range(len(urls)), key=lambda i: (-got.get(i, 0), i))]
+
+
+class Cancelled(UpdateError):
+    pass
 
 
 def download(asset, dest_dir, progress=None, stop=None):
-    """下载安装包到 dest_dir，边下边算 SHA-256；校验通过返回文件路径。"""
-    if not asset or not asset.get("url"):
+    """从更快的一边下载安装包，失败就换另一边；校验通过返回文件路径。"""
+    if not asset or not asset.get("urls"):
         raise UpdateError("没有找到适合这台电脑的安装包")
+    errs = []
+    for name, url in _rank(asset["urls"]):
+        try:
+            return _download(dict(asset, url=url), dest_dir, progress, stop)
+        except Cancelled:
+            raise
+        except UpdateError as e:
+            errs.append("%s：%s" % (name, e))
+    raise UpdateError("；".join(errs))
+
+
+def _download(asset, dest_dir, progress=None, stop=None):
+    """下载安装包到 dest_dir，边下边算 SHA-256；校验通过返回文件路径。"""
     os.makedirs(dest_dir, exist_ok=True)
     path = os.path.join(dest_dir, os.path.basename(asset["name"]))
     tmp = path + ".part"
@@ -114,10 +225,10 @@ def download(asset, dest_dir, progress=None, stop=None):
     try:
         with _open(asset["url"], timeout=60) as r, open(tmp, "wb") as f:
             total = total or int(r.headers.get("Content-Length") or 0)
-            _check_url(r.geturl())                      # 跳转后的地址也必须是 GitHub
+            _check_url(r.geturl())                      # 跳转后的地址也必须是 GitHub 或 Gitee
             while True:
                 if stop is not None and stop():
-                    raise UpdateError("已取消下载")
+                    raise Cancelled("已取消下载")
                 chunk = r.read(256 * 1024)
                 if not chunk:
                     break
