@@ -882,7 +882,7 @@ def gitee_tests(tmp):
     import re as _re
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
     import gitee_sync as g
-    rels, files, seen = {}, {}, []
+    rels, files, seen, drop, lost = {}, {}, [], [], []
 
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -895,8 +895,14 @@ def gitee_tests(tmp):
             code, out = 200, None
             m = _re.search(r"/releases/(\d+)/attach_files(?:/(\d+))?$", path)
             if m and self.command == "POST":
+                if drop and drop.pop(0) == "before":          # 传到一半断线：没存下来
+                    self.close_connection = True
+                    return
                 name = _re.search(rb'filename="([^"]+)"', body).group(1).decode()
                 files.setdefault(int(m.group(1)), []).append({"id": len(seen), "name": name, "n": len(body)})
+                if lost and lost.pop():                        # 存下来了，但回应丢了
+                    self.close_connection = True
+                    return
                 out = {}
             elif m and self.command == "DELETE":
                 files[int(m.group(1))] = [x for x in files[int(m.group(1))] if x["id"] != int(m.group(2))]
@@ -920,8 +926,8 @@ def gitee_tests(tmp):
         do_GET = do_POST = do_PATCH = do_DELETE = go
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    keep = (g.API, g.LIMIT)
-    g.API, g.LIMIT = "http://127.0.0.1:%d" % srv.server_address[1], 1000
+    keep = (g.API, g.LIMIT, g.WAIT)
+    g.API, g.LIMIT, g.WAIT = "http://127.0.0.1:%d" % srv.server_address[1], 1000, 0
     d = os.path.join(tmp, "gitee")
     os.makedirs(d)
     small, big = os.path.join(d, "MiWen-Windows-Setup.exe"), os.path.join(d, "MiWen-Mac-Intel.dmg")
@@ -938,11 +944,24 @@ def gitee_tests(tmp):
         check("重复运行不会重复建发行版、重复上传", len(rels) == 7 and len(files[7]) == n)
         g.tidy("u/miwen", "T0KEN", keep=5)
         check("只保留最近 5 个版本的安装包", [len(files[i]) for i in range(1, 8)] == [0, 0, 1, 1, 1, 1, 1], files)
+        drop[:] = ["before", "before"]
+        g.release("u/miwen", "T0KEN", "v9.1.0", "说明", [small])
+        check("上传中途断线会自动重试", len(files[8]) == 1 and not drop, files.get(8))
+        lost[:] = [True]
+        g.release("u/miwen", "T0KEN", "v9.1.1", "说明", [small])
+        check("其实传到了、只是没收到回应：不重复上传", len(files[9]) == 1, files.get(9))
+        drop[:] = ["before"] * 3
+        try:
+            g.release("u/miwen", "T0KEN", "v9.1.2", "说明", [small])
+            bad = ""
+        except SystemExit as e:
+            bad = str(e)
+        check("一直传不上去会报错，不会当成成功", "MiWen-Windows-Setup.exe" in bad, bad)
         sm = g.sums([small])
         check("校验文件：sha256sum 格式，带大小", sm.startswith("# 500 MiWen-Windows-Setup.exe\n") and sm.endswith("  MiWen-Windows-Setup.exe\n"))
         check("令牌不出现在网址里", all("T0KEN" not in p and a == "Bearer T0KEN" for _m, p, a in seen))
     finally:
-        g.API, g.LIMIT = keep
+        g.API, g.LIMIT, g.WAIT = keep
         srv.shutdown()
 
 

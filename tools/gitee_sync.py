@@ -25,6 +25,8 @@ import uuid
 API = os.environ.get("GITEE_API", "https://gitee.com/api/v5")
 LIMIT = 100 * 1024 * 1024
 KEEP = 3
+TRIES = 3
+WAIT = float(os.environ.get("GITEE_WAIT", "15"))
 
 
 def call(method, path, token, data=None, file=None, timeout=60):
@@ -75,6 +77,10 @@ def push_code(repo, token):
             raise SystemExit("代码没能推送到 Gitee")
 
 
+def names(base, rid, token):
+    return {a.get("name") for a in call("GET", "%s/%s/attach_files?per_page=100" % (base, rid), token) or []}
+
+
 def release(repo, token, tag, notes, files):
     base = "/repos/%s/releases" % repo
     rel = call("GET", "%s/tags/%s" % (base, urllib.parse.quote(tag)), token)
@@ -83,7 +89,7 @@ def release(repo, token, tag, notes, files):
         call("PATCH", "%s/%s" % (base, rel["id"]), token, data)
     else:
         rel = call("POST", base, token, data)
-    have = {a.get("name") for a in call("GET", "%s/%s/attach_files?per_page=100" % (base, rel["id"]), token) or []}
+    have = names(base, rel["id"], token)
     failed = []
     for f in files:
         name, size = os.path.basename(f), os.path.getsize(f)
@@ -93,10 +99,21 @@ def release(repo, token, tag, notes, files):
             print("超过 Gitee 的 100M 限制，不上传：%s（%.0f MB）" % (name, size / 1e6))
         else:
             print("上传：%s（%.0f MB）" % (name, size / 1e6), flush=True)
-            try:
-                call("POST", "%s/%s/attach_files" % (base, rel["id"]), token, file=f, timeout=1800)
-            except (SystemExit, OSError) as e:            # 一个传不上去，不影响其他的
-                failed.append("%s：%s" % (name, e))
+            for n in range(1, TRIES + 1):                 # 跨境线路偶尔会断，重试几次
+                try:
+                    call("POST", "%s/%s/attach_files" % (base, rel["id"]), token, file=f, timeout=1800)
+                    break
+                except (SystemExit, OSError) as e:        # 一个传不上去，不影响其他的
+                    print("第 %d 次没传成功：%s：%s" % (n, name, e), flush=True)
+                    if n == TRIES:
+                        failed.append("%s：%s" % (name, e))
+                        break
+                    time.sleep(WAIT * n)
+                    try:
+                        if name in names(base, rel["id"], token):   # 其实传到了，只是没收到回应
+                            break
+                    except (SystemExit, OSError):
+                        pass
     if failed:
         raise SystemExit("有安装包没传上去：\n" + "\n".join(failed))
     return rel["id"]
