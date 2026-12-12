@@ -23,6 +23,7 @@ import output
 import providers
 import updater
 import diag
+import components
 import sysocr
 import dupes
 import query as Q
@@ -183,6 +184,8 @@ class Backend:
         self._auto_timer = None
         self.upd = {"state": "idle", "info": None, "done": 0, "total": 0, "path": "", "error": ""}   # 在线更新
         self._upd_stop = False
+        self.comp = {"state": "idle", "done": 0, "total": 0, "text": "", "error": ""}    # 文字识别组件的下载
+        self._comp_stop = False
         self.start_page = ""                     # 启动后打开的页面（MIWEN_OPEN，演示 / 检查用）
 
     def _open_reader(self):
@@ -235,6 +238,7 @@ class Backend:
             "platform": "mac" if IS_MAC else ("win" if IS_WIN else "other"),
             "vision": extractors.vision_available(),
             "sysocr": {"ok": sysocr.available(), "name": sysocr.name(), "why": sysocr.why_unavailable()},
+            "components": components.status(),
             "has_window": self.window is not None, "sep": os.sep,
             "desktop": os.path.join(os.path.expanduser("~"), "Desktop"), "start": self.start_page,
         }
@@ -956,6 +960,36 @@ class Backend:
         threading.Thread(target=run, daemon=True, name="miwen-update-download").start()
         return {"ok": True}
 
+    # ================= 文字识别组件（在线安装版） =================
+    def components_info(self):
+        return dict(self.comp, **components.status())
+
+    def components_download(self):
+        """后台下载缺少的文字识别组件；下好后自动补做以前没识别的图片和扫描件。"""
+        if self.comp["state"] == "downloading" or components.status()["ready"]:
+            return {"ok": True}
+        self._comp_stop = False
+        self.comp.update(state="downloading", done=0, total=0, text="正在准备…", error="")
+
+        def run():
+            try:
+                components.install(lambda d, t, x: self.comp.update(done=d, total=t, text=x), lambda: self._comp_stop)
+                self.comp.update(state="idle", error="")
+                self.emit("components_ready")
+                if self.settings.get("roots") and not self.busy():
+                    self.index_now()
+            except components.Cancelled:
+                self.comp.update(state="idle", error="")
+            except Exception as e:
+                self.comp.update(state="idle", error=str(e) or type(e).__name__)
+                self.emit("components_failed", text=self.comp["error"])
+        threading.Thread(target=run, daemon=True, name="miwen-components").start()
+        return {"ok": True}
+
+    def components_cancel(self):
+        self._comp_stop = True
+        return {"ok": True}
+
     # ================= 第一次使用的向导 =================
     def guide_folders(self):
         """推荐添加的常用文件夹（存在的才列出）。"""
@@ -1209,7 +1243,7 @@ class Bridge:
         "basket_add", "basket_add_search", "basket_remove", "basket_clear", "basket_list",
         "export", "export_list", "open_any", "stop_job", "index_now", "activity_list", "job_info",
         "ai_extract", "export_extract", "suggest",
-        "update_info", "update_check", "update_download", "update_cancel", "update_open_page", "export_report", "open_logs", "find_duplicates", "guide_folders", "estimate_folder", "update_install",
+        "update_info", "update_check", "update_download", "update_cancel", "update_open_page", "components_info", "components_download", "components_cancel", "export_report", "open_logs", "find_duplicates", "guide_folders", "estimate_folder", "update_install",
         "ai_plan", "ai_run", "review_list", "roots_info", "roots_set", "roots_add", "roots_remove",
         "pick_folder", "pick_save", "settings_get", "settings_save", "provider_new", "provider_test",
         "usage_summary", "index_storage", "index_compact", "index_move",

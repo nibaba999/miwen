@@ -11,6 +11,7 @@ import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
+import components
 import extractors
 import readproc
 import logging
@@ -291,6 +292,8 @@ class Indexer:
         how = self.METHOD_NAMES.get(method, method)
         if extractors.SKIP_NOTE in note:
             how = "跳过 OCR（名称已说明内容）"
+        elif extractors.NEED_NOTE in note:
+            how = "未做 OCR（组件还没下载）"
         elif self.REUSED in note:
             how = "沿用相同文件的识别结果"
         item = {"name": os.path.basename(p), "path": p, "method": method,
@@ -416,6 +419,9 @@ class Indexer:
                     # 以前因“名称已说明内容”跳过了 OCR，现在改成全部识别 → 重读
                     want_ocr = (s.get("ocr_mode", "smart") == "all" and s.get("ocr_enabled", True)
                                 and extractors.SKIP_NOTE in (old[4] or ""))
+                    # 以前缺文字识别组件，现在下载好了 → 补做
+                    if extractors.NEED_NOTE in (old[4] or "") and s.get("ocr_enabled", True) and components.ready():
+                        want_ocr = True
                     if not drop and not (readable and ((old[3] == "error" and retry_errors) or upgraded
                                                        or (old[3] == "name" and not old[4]) or want_ocr)):
                         stats["unchanged"] += 1

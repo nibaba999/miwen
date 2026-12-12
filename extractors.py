@@ -100,6 +100,7 @@ def _shrink(img, max_side):
     return cv2.resize(img, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
 
 
+import components  # noqa: E402
 import sysocr  # noqa: E402
 
 # OCR_ENGINE：auto = 组合识别（系统自带的先认，没把握的行再用内置 OCR 补，推荐）；
@@ -305,6 +306,7 @@ def ocr_array(img, max_side=1600):
 
 # ---------- 名称已经说明了内容的图片 / 扫描件：不做 OCR ----------
 SKIP_NOTE = "名称已说明内容，未做 OCR"
+NEED_NOTE = "文字识别组件还没下载，未做 OCR"     # 组件下载好以后，这些文件会自动补做
 # 相机、手机、截图、聊天软件自动起的名字：看不出内容
 _AUTO_NAME_RE = re.compile(
     r"(heic|heif|jpe?g|png|img|dsc|dscn|dcim|pxl|mvimg|photo|image|picture|pic|screenshot|screen shot|scan|scanned|snapshot|"
@@ -720,7 +722,8 @@ def _read_pdf(path, settings):
         n_pages = doc.page_count
     parts, confs, ocr_pages, text_pages = [], [], 0, 0
     skip_label = _skip_ocr(path, settings)
-    skipped = 0
+    skipped = need = 0
+    can_ocr = components.ready()
     try:
         for i in range(n_pages):
             if OCR_HOOK is not None and i % 20 == 19:
@@ -741,6 +744,11 @@ def _read_pdf(path, settings):
                 if skip_label is not None:
                     skipped += 1
                 continue
+            if not can_ocr:
+                if t:
+                    parts.append(t)
+                need += 1
+                continue
             low = min(dpi, 150)
             o, c = ocr_array(_render(page, low), max_side=2200)
             # 低清晰度认得没把握（字多但置信度低）→ 用设置的清晰度重认一次，取更好的
@@ -758,6 +766,8 @@ def _read_pdf(path, settings):
     text = "\n".join(parts)
     if not text.replace(PAGE_SEP, "").strip():
         text = ""
+    if need:
+        return Result(text, "text" if text_pages else "name", note="%d 页扫描页：%s" % (need, NEED_NOTE))
     if ocr_pages == 0:
         if skipped and not text_pages:          # 整份都是扫描页，名称已经说明了内容
             return Result(((skip_label + "\n") if skip_label else "") + text, "name", note=SKIP_NOTE)
@@ -829,6 +839,8 @@ def extract(path, settings):
             return Result(label, "name", note=SKIP_NOTE)
         if os.path.getsize(path) < int(settings.get("min_image_bytes", 15_000)):
             return Result("", "name", note="图片太小，未识别")
+        if not components.ready():
+            return Result("", "name", note=NEED_NOTE)
         img = read_image_file(path)
         text, conf = ocr_array(img)
         return Result(text, "ocr", conf)

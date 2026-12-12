@@ -314,6 +314,7 @@ def main():
     combo_ocr_tests(tmp)
     robust_tests(tmp)
     gitee_tests(tmp)
+    component_tests(tmp)
 
     section("5. 输出（复制文件 + Excel 清单 + 压缩包）")
     rows_all = d.get_many(d.all_ids("ext:jpg;png;pdf"))
@@ -940,6 +941,169 @@ def gitee_tests(tmp):
         check("令牌不出现在网址里", all("T0KEN" not in p and a == "Bearer T0KEN" for _m, p, a in seen))
     finally:
         g.API, g.LIMIT = keep
+        srv.shutdown()
+
+
+def component_tests(tmp):
+    section("4n. 按需下载文字识别组件（用本地假下载源，不连真实镜像）")
+    import hashlib as hl
+    import http.server
+    import io
+    import zipfile as zf
+    import components as C
+    import updater
+    d = os.path.join(tmp, "comp")
+    base = os.path.join(d, "程序 文件夹")
+    os.makedirs(base)
+    body = {"pkg/a.dll": os.urandom(400_000), "pkg/models/b.onnx": os.urandom(300_000)}
+    items, wheels = [], {}
+    for n, (src, data) in enumerate(body.items()):
+        bio = io.BytesIO()
+        with zf.ZipFile(bio, "w") as z:
+            z.writestr(src, data)
+            z.writestr("pkg/unused.txt", "不需要的文件")
+        w = bio.getvalue()
+        path = "x/%d.whl" % n
+        wheels["/" + path] = w
+        items.append({"name": "c%d" % n, "label": "组件%d" % n, "path": path, "size": len(w), "sha256": hl.sha256(w).hexdigest(),
+                      "files": [{"src": src, "dst": src, "size": len(data), "sha256": hl.sha256(data).hexdigest()}]})
+    with open(os.path.join(base, "components.json"), "w", encoding="utf-8") as f:
+        json.dump({"edition": "online", "items": items}, f)
+    log = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            _, kind, path = self.path.split("/", 2)
+            data = wheels["/" + path]
+            rng = self.headers.get("Range")
+            a, b = 0, len(data) - 1
+            if rng:
+                x, y = rng[6:].split("-")
+                a, b = int(x), min(int(y), b) if y else b
+            probe = rng is not None and rng.endswith(str(C.PROBE_BYTES - 1))
+            if not probe:
+                log.append((kind, path, a))
+            part = data[a:b + 1]
+            if kind == "evil":
+                part = bytes(len(part))                       # 内容被换掉
+            if kind == "slow" and probe:
+                time.sleep(0.4)
+            self.send_response(206 if rng else 200)
+            self.send_header("Content-Length", str(len(part)))
+            self.end_headers()
+            try:
+                if kind == "cut" and not probe:
+                    self.wfile.write(part[:len(part) // 2])   # 下到一半断线
+                    self.wfile.flush()
+                    self.connection.close()
+                else:
+                    self.wfile.write(part)
+            except OSError:
+                pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    root = "http://127.0.0.1:%d/" % srv.server_address[1]
+    keep = (C.SOURCES, C._ready, C.rank_sources, os.environ.get("MIWEN_COMPONENTS_DIR"))
+
+    def src(*kinds):
+        C.SOURCES = [(k, "国内", root + k + "/") for k in kinds]
+
+    def clear():
+        shutil.rmtree(os.path.join(base, "pkg"), ignore_errors=True)
+        C._ready = False
+        log.clear()
+    try:
+        check("组件：没有清单（源码运行、Mac）视为齐全", C.ready() and not C.status()["managed"])
+        os.environ["MIWEN_COMPONENTS_DIR"] = base
+        clear()
+        st = C.status()
+        check("组件：能看出缺什么、要下多少", not st["ready"] and st["missing"] == ["组件0", "组件1"]
+              and st["bytes"] == sum(i["size"] for i in items), st)
+        s = dict(config.DEFAULTS, ocr_mode="all")
+        img = os.path.join(d, "IMG_1.png")
+        shot = os.path.join(d, "scan.pdf")
+        import pymupdf
+        doc = pymupdf.open()
+        doc.new_page().insert_text((60, 100), "Invoice 1280 scanned", fontsize=30)
+        pix = doc[0].get_pixmap(dpi=150)
+        pix.save(img)
+        out = pymupdf.open()
+        pg = out.new_page()
+        pg.insert_image(pg.rect, pixmap=pix)
+        out.save(shot)
+        s["min_image_bytes"] = 0
+        r1, r2 = extractors.extract(img, s), extractors.extract(shot, s)
+        check("组件：缺组件时图片和扫描件只按名称索引，不报错", r1.method == r2.method == "name"
+              and extractors.NEED_NOTE in r1.note and extractors.NEED_NOTE in r2.note, (r1.note, r2.note))
+        idx_dir = os.path.join(d, "资料")
+        os.makedirs(idx_dir)
+        shutil.copy(img, idx_dir)
+        s["roots"] = [idx_dir]
+        cdb = dbm.DB(os.path.join(d, "c.db"))
+        indexer.Indexer(cdb, s).run()
+        src("slow", "fast")
+        check("组件：自动挑最快的源", C.rank_sources(items[0]["path"])[0][0] == "fast")
+        C.rank_sources = lambda p: C.SOURCES
+        src("cut", "good")
+        C.install()
+        check("组件：下到一半断线，换源接着下", [x[2] > 0 for x in log if x[0] == "good"] == [True, True], log)
+        check("组件：只放清单上的文件", sorted(os.listdir(os.path.join(base, "pkg"))) == ["a.dll", "models"])
+        n = indexer.Indexer(cdb, s)
+        n.run()
+        row = cdb.conn.execute("SELECT method FROM files WHERE name='IMG_1.png'").fetchone()
+        check("组件：装好后自动补做识别", row[0] == "ocr", row[0])
+        cdb.close()
+        log.clear()
+        r = C.install()
+        check("组件：已有的不重复下载", not log and r["got"] == [] and len(r["had"]) == 2, r)
+        with open(os.path.join(base, "pkg", "a.dll"), "r+b") as f:
+            f.write(b"broken")                              # 大小一样、内容坏了
+        r = C.install()
+        check("组件：内容不一致的重新下载，其他的保留", r["got"] == ["组件0"] and r["had"] == ["组件1"], r)
+        clear()
+        src("evil", "good")
+        C.install()
+        check("组件：被换掉内容的源不采用，改用下一个", C.ready() and not C.missing(full=True))
+        clear()
+        src("evil")
+        try:
+            C.install()
+            err = ""
+        except C.ComponentError as e:
+            err = str(e)
+        check("组件：所有源都不对时不安装，给出原因", "校验" in err and not os.path.exists(os.path.join(base, "pkg", "a.dll")), err)
+        clear()
+        src("good")
+        pf = os.path.join(d, "p.txt")
+        code = C.run_setup(pf)
+        with open(pf, encoding="utf-8") as f:
+            line = f.read()
+        check("组件：给安装程序的进度文件", code == 0 and line.startswith("done|100|") and "新下载：组件0、组件1" in line, line)
+        clear()
+        open(pf + ".stop", "w").close()
+        code = C.run_setup(pf)
+        with open(pf, encoding="utf-8") as f:
+            line = f.read()
+        check("组件：安装时可以跳过", code == 1 and line.startswith("fail|") and not C.ready(), line)
+        rel = {"tag_name": "v9", "assets": [{"name": "MiWen-Windows-Setup.exe", "browser_download_url": "a", "size": 1},
+                                             {"name": "MiWen-Windows-Online-Setup.exe", "browser_download_url": "b", "size": 1}]}
+        fl = updater.fetch_latest
+        updater.fetch_latest = lambda api: rel
+        try:
+            a = updater.check("1", suffix=("-Windows-Online-Setup.exe", "-Windows-Setup.exe"))["asset"]["url"]
+            b = updater.check("1", suffix="-Windows-Setup.exe")["asset"]["url"]
+            rel["assets"].pop()
+            c = updater.check("1", suffix=("-Windows-Online-Setup.exe", "-Windows-Setup.exe"))["asset"]["url"]
+        finally:
+            updater.fetch_latest = fl
+        check("组件：在线版用在线安装包更新，没有时用完整版", (a, b, c) == ("b", "a", "a"), (a, b, c))
+    finally:
+        C.SOURCES, C._ready, C.rank_sources = keep[0], keep[1], keep[2]
+        os.environ.pop("MIWEN_COMPONENTS_DIR", None)
+        C._ready = False
         srv.shutdown()
 
 

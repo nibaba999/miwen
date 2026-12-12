@@ -22,6 +22,9 @@ def main():
     if os.environ.get("MIWEN_READCHECK"):         # 打包后自检：用子进程读一个文件，结果写到“文件.out”
         import readproc
         return readproc.selfcheck(os.environ["MIWEN_READCHECK"])
+    if len(sys.argv) == 3 and sys.argv[1] == "--setup-components":   # 安装程序调用：检查、下载文字识别组件
+        import components
+        sys.exit(components.run_setup(sys.argv[2]))
     if len(sys.argv) > 1:
         import agent
         if sys.argv[1] in agent.COMMANDS or sys.argv[1] in ("-h", "--help"):

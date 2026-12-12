@@ -5,7 +5,8 @@
 
 | 你的电脑 / Your computer | 下载这个 / Download | 安装 / Install |
 |---|---|---|
-| 🪟 **Windows 10 / 11**（64 位） | **MiWen-Windows-Setup.exe** | 双击，一路“下一步”。装好后开始菜单和桌面都有“觅文” |
+| 🪟 **Windows 10 / 11**（64 位），能上网 | **MiWen-Windows-Online-Setup.exe**（小） | 双击，一路“下一步”。安装时自动从国内或国外最快的源下载文字识别组件，电脑上已有的不重复下载 |
+| 🪟 **Windows 10 / 11**（64 位），不能上网或限制下载 | **MiWen-Windows-Setup.exe**（完整） | 双击，一路“下一步”。什么都带齐了，安装时不联网 |
 | 🍎 **Mac，Apple 芯片**（M1 / M2 / M3 / M4…） | **MiWen-Mac-AppleSilicon.dmg** | 双击打开，把“觅文”拖进“应用程序” |
 | 🍏 **Mac，Intel 芯片**（大约 2020 年以前的 Mac） | **MiWen-Mac-Intel.dmg** | 同上 |
 

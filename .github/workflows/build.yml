@@ -131,6 +131,12 @@ jobs:
           echo "$rep" | grep -q '"name": "miwen"'
           echo "$rep" | grep -q '"search_files"'
 
+      # 生成组件清单（每个大文件在 PyPI 上的哪个包里、校验值），完整版和在线安装版共用，见 components.py
+      - name: 生成组件清单（Windows）
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        run: python tools/make_components.py manifest dist/MiWen/_internal
+
       # 打包后的程序能不能启动“读取文件的子进程”（见 readproc.py）：起不来就不发布
       - name: 检查读取子进程
         shell: bash
@@ -164,6 +170,72 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "安装包大小：{0:N1} MB" -f ((Get-Item out/MiWen-Windows-Setup.exe).Length / 1e6)
           Move-Item out/MiWen-Windows-Setup.exe "${{ matrix.asset }}"
+          # 在线安装版：去掉文字识别的大文件，安装时再下载
+          python tools/make_components.py strip dist/MiWen/_internal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $iscc /DOnline "/DAppVer=$ver" installer/miwen.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "在线安装包大小：{0:N1} MB" -f ((Get-Item out/MiWen-Windows-Online-Setup.exe).Length / 1e6)
+          Move-Item out/MiWen-Windows-Online-Setup.exe MiWen-Windows-Online-Setup.exe
+
+      # 真的装一遍：在线版会下载组件并能识别扫描件；再装一次不重复下载；完整版换成在线版也不用下载
+      - name: 安装测试（Windows）
+        if: runner.os == 'Windows'
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          function Setup($exe, $dir, $log) {
+            $p = Start-Process $exe -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=`"$dir`" /LOG=`"$log`"" -PassThru
+            if (-not $p.WaitForExit(600000)) { throw "安装超时：$exe" }
+            if ($p.ExitCode -ne 0) { Get-Content $log -Tail 40; throw "安装失败 $($p.ExitCode)" }
+            Get-Process MiWen -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep 2
+          }
+          function Ocr($dir, $want) {
+            Remove-Item IMG_0001.pdf.out -ErrorAction SilentlyContinue
+            $env:MIWEN_READCHECK = "IMG_0001.pdf"
+            Start-Process "$dir\MiWen.exe" -Wait
+            $env:MIWEN_READCHECK = $null
+            $t = Get-Content IMG_0001.pdf.out -Raw -Encoding utf8
+            "识别结果：$t"
+            if ($t -notmatch $want) { throw "识别结果不对，应包含 $want" }
+          }
+          $tmp = "${{ runner.temp }}"
+          "== 没有组件时：不报错，只按名称索引"
+          Ocr "dist\MiWen" "READER OK name"
+          "== 在线安装版，全新安装"
+          $d = "$tmp\在线 安装\MiWen"
+          $t0 = Get-Date
+          Setup ".\MiWen-Windows-Online-Setup.exe" $d "$tmp\a.log"
+          "用时 {0:N0} 秒" -f ((Get-Date) - $t0).TotalSeconds
+          $l = Select-String -Path "$tmp\a.log" -Pattern "components:" ; "$l"
+          if ("$l" -notmatch "components: done") { throw "组件没有装好" }
+          Ocr $d "1280"
+          "== 再装一次（相当于升级）：不应重复下载"
+          Setup ".\MiWen-Windows-Online-Setup.exe" $d "$tmp\b.log"
+          $l = Select-String -Path "$tmp\b.log" -Pattern "components:" ; "$l"
+          if ("$l" -notmatch "不需要下载") { throw "重复下载了" }
+          "== 卸载后不留下组件"
+          Start-Process "$d\unins000.exe" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES" -Wait
+          Start-Sleep 5
+          if (Test-Path "$d\_internal") { throw "卸载后还有残留" }
+          "== 完整版安装，再用在线版升级：已有的组件直接用"
+          $d2 = "$tmp\full\MiWen"
+          Setup ".\${{ matrix.asset }}" $d2 "$tmp\c.log"
+          Ocr $d2 "1280"
+          Setup ".\MiWen-Windows-Online-Setup.exe" $d2 "$tmp\e.log"
+          $l = Select-String -Path "$tmp\e.log" -Pattern "components:" ; "$l"
+          if ("$l" -notmatch "不需要下载") { throw "重复下载了" }
+          Ocr $d2 "1280"
+          "安装测试全部通过"
+
+      - name: 上传在线安装包（Windows）
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MiWen-Windows-Online-Setup.exe
+          path: MiWen-Windows-Online-Setup.exe
+          retention-days: 30
 
       # Mac：做成 .dmg，打开后把“觅文”拖进“应用程序”即可
       - name: 做安装包（Mac）

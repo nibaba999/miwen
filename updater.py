@@ -44,7 +44,10 @@ def is_newer(latest, current):
 def asset_suffix():
     """这台电脑该下载哪个安装包（按文件名结尾认，不管前面叫文索还是觅文）。"""
     if IS_WIN:
-        return "-Windows-Setup.exe"
+        import components
+        # 在线安装版用在线安装包更新：已有的组件不用重新下载
+        return ("-Windows-Online-Setup.exe", "-Windows-Setup.exe") if components.edition() == "online" \
+            else "-Windows-Setup.exe"
     if IS_MAC:
         return "-Mac-AppleSilicon.dmg" if platform.machine() == "arm64" else "-Mac-Intel.dmg"
     return ""
@@ -84,8 +87,10 @@ def check(current, api=API, suffix=None):
     d = fetch_latest(api)
     suffix = asset_suffix() if suffix is None else suffix
     asset = None
-    for a in d.get("assets") or []:
-        if suffix and a.get("name", "").endswith(suffix):
+    wanted = [x for x in ((suffix,) if isinstance(suffix, str) else suffix) if x]
+    cands = [a for x in wanted for a in d.get("assets") or [] if a.get("name", "").endswith(x)]
+    for a in cands[:1]:
+        if a.get("browser_download_url"):
             dig = a.get("digest") or ""
             asset = {"name": a["name"], "size": a.get("size") or 0, "url": a.get("browser_download_url"),
                      "sha256": dig.split(":", 1)[1] if dig.startswith("sha256:") else ""}

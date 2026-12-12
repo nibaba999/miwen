@@ -1155,6 +1155,7 @@ function setGeneral(body) {
       <div style="margin-top:10px">${fieldHtml(["smart_speed", "bool", "智能调速", "你正在用键盘鼠标（最近 2 分钟内），或笔记本在用电池时，自动按“省力”跑；你离开电脑后再提速"])}</div>
     </div></div>
     <div class="card"><div class="card-h"><h3>图片和扫描件的文字识别（OCR）</h3></div><div class="card-b">
+      <div id="compBox"></div>
       <label class="radio-line"><input type="radio" name="ocr_mode" value="smart" ${(S.cfg.ocr_mode || "smart") === "smart" ? "checked" : ""}>
         <span><b>智能（推荐）</b><small>文件名或所在文件夹已经说明了内容的图片和扫描件不做 OCR，例如“2024秋季运动会/IMG_3307.jpg”“张三身份证.jpg”，按名称就能搜到。大大减少 OCR 的时间和 CPU。相机、微信、截图自动起的名字（IMG_、微信图片_、Screenshot…）照常识别</small></span></label>
       <label class="radio-line"><input type="radio" name="ocr_mode" value="all" ${S.cfg.ocr_mode === "all" ? "checked" : ""}>
@@ -1185,6 +1186,30 @@ function setGeneral(body) {
   }));
   renderStorage();
   renderUpdate();
+  renderComponents();
+}
+
+// ---------- 文字识别组件（在线安装版：安装时没下载成的，在这里补） ----------
+async function renderComponents() {
+  clearTimeout(S.compTimer);
+  const box = $("#compBox");
+  if (!box) return;
+  const c = await api("components_info");
+  if (!c || !c.managed || c.ready) { box.innerHTML = ""; return; }
+  if (c.state === "downloading") {
+    const pct = c.total ? Math.floor((c.done / c.total) * 100) : 0;
+    box.innerHTML = `<div class="notice" style="margin-bottom:10px"><div style="flex:1"><b>${esc(c.text)}</b> ${c.total ? `<span class="muted small">${fmtMB(c.done)} / ${fmtMB(c.total)}</span>` : ""}
+      <div class="bar" style="margin:8px 0"><i style="width:${pct}%"></i></div>
+      <button class="btn sm" id="compStop">取消</button> <span class="muted small">可以继续用觅文</span></div></div>`;
+    $("#compStop").onclick = async () => { await api("components_cancel"); setTimeout(renderComponents, 600); };
+    S.compTimer = setTimeout(renderComponents, 700);
+    return;
+  }
+  box.innerHTML = `<div class="notice warn" style="margin-bottom:10px">${icon("alert", "s")}<div><b>文字识别组件还没下载</b>，图片和扫描件暂时只能按文件名搜到，其他功能不受影响。
+    <div class="muted small" style="margin:4px 0 8px">缺少：${esc(c.missing.join("、"))}，共 ${fmtMB(c.bytes)}。自动选用最快的下载源（清华、阿里云镜像或 Python 官方源），下载后会核对校验值。下好后自动补做识别。</div>
+    ${c.error ? `<div class="small" style="color:var(--red);margin-bottom:8px">${esc(c.error)}</div>` : ""}
+    <button class="btn primary sm" id="compGet">${c.error ? "重新下载" : "现在下载"}</button></div></div>`;
+  $("#compGet").onclick = async () => { const r = await api("components_download"); if (r.error) toast(r.error, "err", 5000); renderComponents(); };
 }
 
 // ---------- 识别引擎：组合 / 只用系统 / 只用内置 ----------
@@ -1649,6 +1674,13 @@ async function pollEvents() {
       S.upd = await api("update_info"); renderUpdBadge();
       if (S.page === "settings") renderUpdate();
       toastAction(`新版本 ${e.latest} 已下载好`, "立即安装", installUpdate);
+    } else if (e.type === "components_ready") {
+      needState = true;
+      toast("文字识别组件已装好，正在补做图片和扫描件的识别", "ok", 5000);
+      if (S.page === "settings") renderComponents();
+    } else if (e.type === "components_failed") {
+      toast(e.text, "err", 6000);
+      if (S.page === "settings") renderComponents();
     } else if (e.type === "update_failed") {
       toast(e.text, "err", 6000);
       if (S.page === "settings") renderUpdate();

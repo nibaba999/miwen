@@ -1,4 +1,7 @@
 rapidocr_onnxruntime>=1.4,<2
+# Windows 的“在线安装版”在安装时下载这两个组件：固定版本，升级觅文时不用每次重新下载
+opencv-python==5.1.0.95; sys_platform == "win32"
+onnxruntime==1.32.0; sys_platform == "win32"
 pymupdf>=1.24; sys_platform != "darwin" or platform_machine != "x86_64"
 # PyMuPDF 2.x 没有 Intel 芯片 Mac 的安装包（会从源码编译，非常慢），Intel Mac 用 1.x
 pymupdf>=1.24,<2; sys_platform == "darwin" and platform_machine == "x86_64"
