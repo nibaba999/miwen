@@ -1286,6 +1286,7 @@ def storage_tests(tmp):
     b2 = backend.Backend(data_dir=dd)
     check("重新打开时用新位置", b2.index_dir == other and b2.index_storage()["files"] >= 3)
     b2.db.close()
+    b2.sdb.close()
     check("目标已有索引时拒绝", "已经有一份索引" in b.index_move(other + "/../移动硬盘").get("error", "x")
           or "已经在这个位置" in b.index_move(other).get("error", ""))
     r = b.index_move("")
@@ -1295,6 +1296,7 @@ def storage_tests(tmp):
     b.settings["index_dir"] = other
     config.save(b.settings)
     b.db.close()
+    b.sdb.close()
     b3 = backend.Backend(data_dir=dd)
     check("索引所在磁盘没连接时提示并暂用默认位置", b3.index_dir == dd and "打不开" in b3.index_storage()["warning"])
     b3.db.close()
@@ -1849,6 +1851,7 @@ def gui_tests(tmp, fx, url):
     b2 = backend.Backend(data)
     check("界面：材料篮重启后保留", len(b2.basket) == n_jpg - 1)
     b2.db.close()
+    b2.sdb.close()
     api("basket_clear")
 
     # ---- 别名 / 备注 / 复核 ----
@@ -1927,6 +1930,7 @@ def gui_tests(tmp, fx, url):
     b.shutdown()
     srv.shutdown()
     b.db.close()
+    b.sdb.close()
     check("界面：关闭后停止实时监控", b.watcher is None)
 
 
