@@ -309,6 +309,9 @@ def main():
     agent_tests(tmp)
     background_tests(tmp)
     guard_tests(tmp)
+    gap_tests(tmp)
+    variant_tests(tmp)
+    review_tests(tmp)
     update_tests(tmp)
     smart_ocr_tests(tmp)
     feature_tests(tmp)
@@ -1296,6 +1299,223 @@ def update_tests(tmp):
             bk.shutdown()
     finally:
         updater._open = real_open
+
+
+def gap_tests(tmp):
+    """以前会漏读、又不提示的内容。"""
+    import docx
+    import openpyxl
+    import pymupdf
+    from docx.oxml import parse_xml
+    from docx.shared import Inches
+    from pptx import Presentation
+    from pptx.util import Inches as I
+    from PIL import Image, ImageDraw, ImageFont
+    section("4j. 以前会漏读的内容")
+    d0 = os.path.join(tmp, "漏读")
+    os.makedirs(d0)
+    s = dict(config.DEFAULTS, roots=[d0])
+    pic = os.path.join(d0, "IMG_1.png")
+    fp = next(x for x in ("/System/Library/Fonts/STHeiti Medium.ttc", "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf",
+                          "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc") if os.path.exists(x))
+    im = Image.new("RGB", (1400, 1000), "white")
+    for k, line in enumerate(("考试工作安排", "监考人员提前二十分钟到场", "请带好工作证件")):
+        ImageDraw.Draw(im).text((200, 200 + k * 180), line, fill="black", font=ImageFont.truetype(fp, 64))
+    im.save(pic, dpi=(96, 96))
+
+    def has(r, *ws):
+        t = "".join(r.text.split())
+        return all(w in t for w in ws)
+    d = docx.Document()
+    d.add_paragraph("正文甲乙")
+    d.sections[0].header.paragraphs[0].text = "页眉文号丙丁"
+    d.add_picture(pic, width=Inches(6))
+    d.add_paragraph()._p.append(parse_xml(
+        '<w:r xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml"><w:pict>'
+        '<v:shape style="width:200pt;height:50pt"><v:textbox><w:txbxContent><w:p><w:r><w:t>文本框戊己</w:t></w:r></w:p></w:txbxContent>'
+        '</v:textbox></v:shape></w:pict></w:r>'))
+    p = os.path.join(d0, "1.docx")
+    d.save(p)
+    r = extractors.extract(p, s)
+    check("Word：页眉、文本框", has(r, "正文甲乙", "页眉文号丙丁", "文本框戊己") and r.text.count("文本框戊己") == 1, r.text)
+    check("Word：没什么字时，识别贴进去的图片", has(r, "监考人员") and r.method == "mixed", (r.method, r.note, r.text))
+    for _ in range(40):
+        d.add_paragraph("这是一段比较长的正文文字，用来表示文档本身已经有内容。")
+    d.save(p)
+    r = extractors.extract(p, s)
+    check("Word：正文很多时不识别图片，但写明白", extractors.IMG_NOTE in r.note and not has(r, "监考人员") and r.method == "text", r.note)
+    r = extractors.extract(p, dict(s, ocr_mode="all"))
+    check("Word：设为全部识别时照样识别", has(r, "监考人员"), r.note)
+
+    P = Presentation()
+    sl = P.slides.add_slide(P.slide_layouts[6])
+    sl.shapes.add_textbox(0, 0, I(3), I(1)).text_frame.text = "普通框甲乙"
+    g = sl.shapes.add_group_shape()
+    g.shapes.add_group_shape().shapes.add_textbox(0, 0, I(3), I(1)).text_frame.text = "组合里丙丁"
+    sl.notes_slide.notes_text_frame.text = "备注戊己"
+    sl.shapes.add_picture(pic, 0, 0, I(5))
+    p = os.path.join(d0, "1.pptx")
+    P.save(p)
+    r = extractors.extract(p, s)
+    check("PPT：组合图形、备注、图片", has(r, "普通框甲乙", "组合里丙丁", "备注戊己", "监考人员"), (r.note, r.text))
+
+    w = openpyxl.Workbook()
+    for i in range(12000):
+        w.active.append(["学号%06d" % i, "测试姓名%05d" % i, "备注占位文字"])
+    w.active.append(["末尾的人庚辛"])
+    p = os.path.join(d0, "1.xlsx")
+    w.save(p)
+    r = extractors.extract(p, s)
+    check("1.2 万行的表格读到最后一行，没有多余提示", has(r, "末尾的人庚辛") and not r.note, r.note)
+    shutil.copy(p, os.path.join(d0, "2.xls"))
+    check("扩展名是 .xls 的新版表格", has(extractors.extract(os.path.join(d0, "2.xls"), s), "末尾的人庚辛"))
+    p = os.path.join(d0, "1.txt")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("a" + "占位文字" * 400000)
+    r = extractors.extract(p, s)
+    check("超过上限时写明没收全，也不会因截断变成乱码", extractors.CUT_NOTE in r.note and r.text.startswith("a占位文字占位") and len(r.text) == extractors.MAX_CHARS, r.note)
+
+    D = pymupdf.open()
+    for _ in range(4):
+        pg = D.new_page()
+        pg.insert_image(pg.rect, filename=pic)
+    p = os.path.join(d0, "scan001.pdf")
+    D.save(p)
+    r = extractors.extract(p, dict(s, max_ocr_pages=2))
+    check("扫描版 PDF 超过页数上限时写明还有几页", "前 2 页" in r.note and "还有 2 页" in r.note, r.note)
+    D = pymupdf.open()
+    pg = D.new_page()
+    pg.insert_text((50, 30), "This page has a typed header line only")
+    pg.insert_image(pymupdf.Rect(0, 60, 595, 842), filename=pic)
+    p = os.path.join(d0, "scan002.pdf")
+    D.save(p)
+    r = extractors.extract(p, s)
+    check("带电子页眉的扫描页：页眉和图片里的字都有", has(r, "typedheader", "监考人员"), r.text)
+
+    for enc, name in (("gb18030", "3.xls"), ("utf-8", "4.xls")):
+        with open(os.path.join(d0, name), "w", encoding=enc) as f:
+            f.write("<html><head><style>td{color:red}</style></head><body><table><tr><td>网页表格甲</td><td>一二三</td></tr></table></body></html>")
+        r = extractors.extract(os.path.join(d0, name), s)
+        check("其实是网页的 .xls（%s）" % enc, has(r, "网页表格甲") and "color" not in r.text, r.text)
+    with open(os.path.join(d0, "5.xls"), "w", encoding="gb18030") as f:
+        f.write("成交日期\t金额\n2024-01-02\t虚构数据\n")
+    r = extractors.extract(os.path.join(d0, "5.xls"), s)
+    check("其实是文字的 .xls", "成交日期 | 金额" in r.text and "虚构数据" in r.text, r.text)
+    with open(os.path.join(d0, "6.xls"), "wb") as f:
+        f.write(bytes((i * 37 + 11) % 256 for i in range(5000)))
+    try:
+        extractors.extract(os.path.join(d0, "6.xls"), s)
+        check("真正损坏的 .xls 仍报读取失败", False)
+    except Exception:
+        check("真正损坏的 .xls 仍报读取失败", True)
+    import xlrd.book
+    from unittest import mock
+
+    def boom(*a, **k):
+        raise xlrd.XLRDError("ERROR *** Token 0x2d (AreaN) found in NAME formula")
+    with mock.patch.object(xlrd.book, "evaluate_name_formula", boom):
+        try:
+            extractors._open_xls(os.path.join(d0, "6.xls"))
+        except Exception:
+            pass
+        try:
+            xlrd.book.evaluate_name_formula(None, None, 0)
+            check("名称公式算不了时跳过，不再整份放弃", True)
+        except Exception as e:
+            check("名称公式算不了时跳过，不再整份放弃", False, e)
+
+    p = os.path.join(d0, "1.ofd")
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr("OFD.xml", "<a/>")
+        obj = '<ofd:TextObject Boundary="%s"><ofd:TextCode X="0" Y="3">%s</ofd:TextCode></ofd:TextObject>'
+        z.writestr("Doc_0/Pages/Page_0/Content.xml", '<ofd:Page xmlns:ofd="http://www.ofdspec.org/2016"><ofd:Content><ofd:Layer>%s%s%s</ofd:Layer></ofd:Content></ofd:Page>'
+                   % (obj % ("60 10 40 5", "虚构公司"), obj % ("10 10.2 40 5", "购买方"), obj % ("10 30 40 5", "价税合计")))
+    r = extractors.extract(p, s)
+    check("OFD（电子发票、公文）：按位置拼成行", r.text == "购买方 虚构公司\n价税合计" and extractors.kind_of(".ofd") == "文档", r.text)
+    up = extractors.reread_on_upgrade
+    check("升级后只重读读法有改进的文件", up(".docx", "text", "", 3, s) and up(".pdf", "text", "", 3, s) and up(".pdf", "ocr", "OCR 30 页", 3, s)
+          and not up(".pdf", "ocr", "OCR 3 页", 3, s) and not up(".jpg", "ocr", "", 3, s) and not up(".doc", "text", "", 3, s) and not up(".docx", "text", "", 4, s))
+
+
+def variant_tests(tmp):
+    """同一个词的不同写法。"""
+    import textnorm as T
+    section("4k. 不同写法也能搜到")
+    check("换写法时字数不变", all(len(T.norm(x)) == len(x) for x in ("學籍證明２０２４（Ａ）", "二○二四年", "İstanbul 測試", "")))
+    check("普通的字母 O 和 0 不受影响", T.norm("iOS 版 Office 10O") == "iOS 版 Office 10O")
+    p = os.path.join(tmp, "写法.db")
+    db = dbm.DB(p)
+    docs = {"甲.txt": "二○二四年工作安排", "乙.txt": "二O二四年工作安排", "丙.txt": "二〇二四年工作安排", "丁.txt": "共２０２４人参加",
+            "戊.txt": "學籍證明樣例", "己.txt": "联系电话 5550-0142 转", "庚.txt": "毫不相干的文字", "證書ＡＢＣ.txt": "名称测试"}
+
+    def find(q, **kw):
+        return sorted(r["name"] for r in db.search(q, **kw)[0])
+
+    def run(tag):
+        check(tag + "：二〇二四的三种写法互相找得到", all(find(q) == ["丙.txt", "乙.txt", "甲.txt"] or sorted(find(q)) == sorted(["丙.txt", "乙.txt", "甲.txt"])
+                                                for q in ("二〇二四年", "二○二四年", "二O二四年")), find("二〇二四年"))
+        check(tag + "：2024 找到全角的 ２０２４，反过来也行", find("2024") == ["丁.txt"] and find("２０２４") == ["丁.txt"], find("2024"))
+        check(tag + "：简体找到繁体，反过来也行", find("学籍证明") == ["戊.txt"] and find("學籍證明") == ["戊.txt"], find("学籍证明"))
+        check(tag + "：55500142 找到 5550-0142", find("55500142") == ["己.txt"] and find("5550-0142") == ["己.txt"], find("55500142"))
+        check(tag + "：文件名也一样", find("name:证书abc") == ["證書ＡＢＣ.txt"], find("name:证书abc"))
+    for n, t in docs.items():
+        db.upsert("/x/" + n, 1, 1, "文本", "text", None, t, "", 0)
+    db.commit()
+    run("新索引")
+    rows, terms, _, _ = db.search("学籍证明")
+    check("摘要和高亮用文件里原来的写法", "學籍證明" in rows[0]["snip"] and "學籍證明" in terms, (rows[0]["snip"], terms))
+    rows, terms, _, _ = db.search("55500142")
+    check("号码也能高亮", "5550-0142" in terms, terms)
+    # 旧索引：没有统一写法
+    real, dbm.textnorm.for_index = dbm.textnorm.for_index, lambda x: x
+    db.rebuild_fts()
+    dbm.textnorm.for_index = real
+    db.conn.execute("DELETE FROM meta WHERE k='norm'")
+    db.commit()
+    check("旧索引升级完之前，原来的写法仍能搜到", find("學籍證明") == ["戊.txt"] and find("２０２４") == ["丁.txt"], find("學籍證明"))
+    n = db.normalize_index(stopped=iter([False, True, True]).__next__)
+    n += db.normalize_index()
+    check("旧索引只更新写法不统一的文件", n == 7, n)
+    run("升级后的索引")
+    check("升级只做一次", db.normalize_index() == 0)
+    db.close()
+
+
+def review_tests(tmp):
+    """按文件夹一次复核完。"""
+    import backend
+    section("4l. 按文件夹复核")
+    d = os.path.join(tmp, "复核数据")
+    os.makedirs(d)
+    b = backend.Backend(d)
+    root = os.path.join(tmp, "复核根")
+    b.settings["roots"] = [root]
+    f1, f2 = os.path.join(root, "新生报到", "附件"), os.path.join(root, "2023")
+    for i in range(12):
+        b.db.upsert(os.path.join(f1, "IMG_%02d.jpg" % i), 1, 1, "图片", "ocr", 0.0, "", "", 1)
+    b.db.upsert(os.path.join(f2, "a.jpg"), 1, 1, "图片", "ocr", 0.5, "看不清的字", "", 1)
+    b.db.upsert(os.path.join(f2, "b.jpg"), 1, 1, "图片", "ocr", 0.99, "清楚的字", "", 0)
+    b.db.commit()
+    r = b.review_folders()
+    check("按文件夹归组，多的在前", r["total"] == 13 and r["empty"] == 12 and [f["count"] for f in r["folders"]] == [12, 1], r)
+    check("建议的名称带上看得懂的上级文件夹", r["folders"][0]["suggest"] == "新生报到 附件" and r["folders"][1]["suggest"] == "复核根 2023", r["folders"])
+    x = b.review_folder(f1)
+    check("展开时每次给 12 个", len(x["rows"]) == 12 and x["total"] == 12)
+    one = x["rows"][3]["id"]
+    b.set_user(one, "已有别名", "", True)
+    x = b.review_finish({"folders": [f1], "name": " 新生报到  照片 "})
+    al = [q["alias"] for q in b.db.conn.execute("SELECT alias FROM files WHERE path LIKE '%IMG%' ORDER BY path")]
+    check("统一命名：自动编号，已有别名的不动", x == {"count": 12, "named": 11} and al[0] == "新生报到 照片 01" and al[3] == "已有别名" and al[4] == "新生报到 照片 04", (x, al))
+    check("按统一名称能搜到", b.search({"q": "新生报到 照片"})["total"] == 11 and b.db.stats()["rev"] == 1)
+    check("撤销后恢复原样", b.review_undo()["count"] == 12 and b.db.stats()["rev"] == 13 and b.search({"q": "name:照片"})["total"] == 0)
+    check("撤销只能用一次", b.review_undo()["count"] == 0)
+    check("没认出字的一次全部结束", b.review_finish({"empty": True})["count"] == 12 and b.db.stats()["rev"] == 1)
+    b.db.upsert(os.path.join(f1, "IMG_00.jpg"), 1, 2, "图片", "ocr", 0.0, "", "", 1)
+    check("重读后文字没变：结束过的复核不再冒出来", b.db.stats()["rev"] == 1)
+    b.db.upsert(os.path.join(f1, "IMG_00.jpg"), 1, 3, "图片", "ocr", 0.4, "换了内容", "", 1)
+    check("内容变了：重新需要复核", b.db.stats()["rev"] == 2)
+    b.db.close()
+    b.sdb.close()
 
 
 def guard_tests(tmp):

@@ -389,7 +389,12 @@ class Indexer:
         roots = [os.path.normpath(r) for r in s.get("roots", []) if os.path.isdir(r)]
         known = self.db.state_map()
         # 读取程序升级过 → 以前读取失败的文件重试一次（之后失败的不再每次重试）
-        retry_errors = self.db.get_meta("extract_version") != str(extractors.VERSION)
+        old_ver = int(self.db.get_meta("extract_version") or 0)
+        retry_errors = old_ver != extractors.VERSION
+        cut_before = self.db.maybe_cut(200_000) if retry_errors and 0 < old_ver < 4 else set()   # 以前每个文件只留前 20 万字
+        if self.db.get_meta("norm") != "1":
+            self.db.normalize_index(lambda d, t: self.on_progress("正在升级搜索索引（支持全角、繁体等写法）…", d, t),
+                                    self._stop.is_set, self.gov.wait)
         self.on_progress("正在扫描文件夹…", 0, 0)
         content_todo, seen = [], set()
         n_scanned, last = 0, time.time()
@@ -415,10 +420,10 @@ class Indexer:
                     drop = not is_dir and not readable and old[3] in ("text", "ocr", "mixed")
                     # 读取程序升级、这类文件的读法改进了（如旧版 doc）→ 重读一次
                     upgraded = retry_errors and old[3] != "name" and (
-                        os.path.splitext(p)[1].lower() in extractors.REREAD_ON_UPGRADE or "旧版 doc" in (old[4] or ""))
+                        old[0] in cut_before or extractors.reread_on_upgrade(os.path.splitext(p)[1].lower(), old[3], old[4], old_ver, s))
                     # 以前因“名称已说明内容”跳过了 OCR，现在改成全部识别 → 重读
                     want_ocr = (s.get("ocr_mode", "smart") == "all" and s.get("ocr_enabled", True)
-                                and extractors.SKIP_NOTE in (old[4] or ""))
+                                and (extractors.SKIP_NOTE in (old[4] or "") or extractors.IMG_NOTE in (old[4] or "")))
                     # 以前缺文字识别组件，现在下载好了 → 补做
                     if extractors.NEED_NOTE in (old[4] or "") and s.get("ocr_enabled", True) and components.ready():
                         want_ocr = True

@@ -18,12 +18,14 @@ XLSX_EXT = {".xlsx", ".xlsm", ".xltx"}
 XLS_EXT = {".xls", ".et"}
 PPTX_EXT = {".pptx", ".pptm", ".ppsx", ".potx"}
 PDF_EXT = {".pdf"}
+OFD_EXT = {".ofd"}                                          # 国产版式文件：电子发票、公文常用
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
 
 ALL_EXT = (TEXT_EXT | HTML_EXT | SUB_EXT | ODF_EXT | DOCX_EXT | OLD_OFFICE_EXT | XLSX_EXT | XLS_EXT
-           | PPTX_EXT | PDF_EXT | IMAGE_EXT)
+           | PPTX_EXT | PDF_EXT | OFD_EXT | IMAGE_EXT)
 
-MAX_CHARS = 200_000  # 单个文件最多保留的文字数，防止索引过大
+MAX_CHARS = 1_000_000  # 单个文件最多保留的文字数，防止索引过大；超出时在说明里写明
+CUT_NOTE = "内容太长，只收录了前 %d 万字" % (MAX_CHARS // 10000)
 
 
 def kind_of(ext):
@@ -35,7 +37,7 @@ def kind_of(ext):
         return "表格"
     if ext in PPTX_EXT | {".ppt", ".pps", ".key", ".odp", ".dps"}:
         return "演示"
-    if ext in DOCX_EXT | OLD_OFFICE_EXT | {".pages", ".odt"}:
+    if ext in DOCX_EXT | OLD_OFFICE_EXT | OFD_EXT | {".pages", ".odt"}:
         return "文档"
     if ext in TEXT_EXT | HTML_EXT | SUB_EXT:
         return "文本"
@@ -44,7 +46,10 @@ def kind_of(ext):
 
 class Result:
     def __init__(self, text="", method="text", conf=None, note=""):
-        self.text = text[:MAX_CHARS]
+        if len(text) > MAX_CHARS:
+            text = text[:MAX_CHARS]
+            note = (note + "；" if note else "") + CUT_NOTE
+        self.text = text
         self.method = method      # text / ocr / mixed / name
         self.conf = conf          # OCR 平均置信度 0~1，未用 OCR 时为 None
         self.note = note
@@ -52,8 +57,20 @@ class Result:
 
 # 读取程序的版本：升级后支持了新格式或修好了读取问题时加 1，
 # 已有索引里“读取失败”的文件、REREAD_ON_UPGRADE 里的类型会在下次更新时自动重读一次。
-REREAD_ON_UPGRADE = {".doc", ".wps"}    # 版本 3：旧版 doc 改为直接解析（以前 macOS 上可能读成乱码）
-VERSION = 3
+VERSION = 4
+
+
+def reread_on_upgrade(ext, method, note, old_version, settings):
+    """读取程序升级后，这个（没有变化的）文件要不要重读一次。只挑读法确实改进了的，不重做已有的 OCR。"""
+    note = note or ""
+    if old_version < 3 and (ext in (".doc", ".wps") or "旧版 doc" in note):
+        return True                             # 版本 3：旧版 doc 改为直接解析（以前 macOS 上可能读成乱码）
+    if old_version < 4:                         # 版本 4：补上页眉、文本框、备注、图片里的字等
+        if ext in DOCX_EXT | PPTX_EXT:
+            return True
+        if ext in PDF_EXT:                      # 有文字的 PDF 很快；扫描件只重读当时超过页数上限的
+            return method == "text" or ("OCR %d 页" % int(settings.get("max_ocr_pages", 30))) in note
+    return False
 
 
 # ---------------- OCR ----------------
@@ -381,11 +398,18 @@ def read_image_file(path):
 
 # ---------------- 各类格式 ----------------
 def _read_text(path):
+    limit = MAX_CHARS * 4 + 4                   # 一个字最多 4 个字节：读这么多一定够
     with open(path, "rb") as f:
-        raw = f.read(MAX_CHARS * 3)
+        raw = f.read(limit)
+    return _decode(raw, cut=len(raw) == limit)
+
+
+def _decode(raw, cut=False):
+    """cut=True：后面还有没读的，末尾可能正好切在一个字中间，不能因此当成别的编码。"""
+    import codecs
     for enc in ("utf-8-sig", "gb18030", "utf-16"):
         try:
-            return raw.decode(enc)
+            return codecs.getincrementaldecoder(enc)().decode(raw, final=not cut)
         except UnicodeDecodeError:
             continue
     return raw.decode("utf-8", errors="ignore")
@@ -489,9 +513,95 @@ def _sniff(path):
     return ""
 
 
-def _read_docx(path):
+# ---------- Office 里容易漏掉的文字，以及贴进去的图片 ----------
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+IMG_NOTE = "张图片里的字没有识别"
+MAX_DOC_IMAGES = 30          # 一个文档里最多识别多少张图片
+
+
+def _xml_paras(root, ns=_W):
+    """一段 XML 里每个段落自己的文字。文本框会同时存新旧两份，只取一份。"""
+    out = []
+    for p in root.iter(ns + "p"):
+        if any(a.tag == _FALLBACK for a in p.iterancestors()):
+            continue
+        buf = []
+        for e in p.iter(ns + "t", ns + "tab", ns + "br"):
+            own = next(a for a in e.iterancestors() if a.tag == ns + "p")
+            if own is p:                        # 嵌在这一段里的文本框，它的段落会单独数到
+                buf.append(e.text or "" if e.tag == ns + "t" else " ")
+        t = "".join(buf).strip()
+        if t:
+            out.append(t)
+    return out
+
+
+def _part_xml(part):
+    from lxml import etree
+    return etree.fromstring(part.blob, etree.XMLParser(resolve_entities=False, huge_tree=True))
+
+
+def _diagram_text(part):
+    """SmartArt 图示里的字。"""
+    out = []
+    for rel in part.rels.values():
+        if not rel.is_external and rel.reltype.endswith("/diagramData"):
+            out += _xml_paras(_part_xml(rel.target_part), _A)
+    return out
+
+
+def _part_images(part, settings, seen):
+    """贴在这一部分里的图片（去掉图标之类的小图和重复的）。"""
+    out = []
+    small = int(settings.get("min_image_bytes", 15_000))
+    for rel in part.rels.values():
+        if rel.is_external or not rel.reltype.endswith("/image"):
+            continue
+        p = rel.target_part
+        if str(p.partname) in seen or not re.search(r"\.(png|jpe?g|bmp|tiff?|webp)$", str(p.partname), re.I):
+            continue
+        seen.add(str(p.partname))
+        if len(p.blob) >= small:
+            out.append(p.blob)
+    return out
+
+
+def _with_images(text, images, path, settings):
+    """文档里贴的图片：文档本身没什么字（多半是扫描件贴进去的）或设置为“全部识别”时做 OCR；其余的注明没有识别。"""
+    n = len(images)
+    if not n or not settings.get("ocr_enabled", True):
+        return Result(text)
+    mode_all = settings.get("ocr_mode", "smart") != "smart"
+    if not mode_all and (len("".join(text.split())) >= 300 or _skip_ocr(path, settings) is not None):
+        return Result(text, note="文档里有 %d %s" % (n, IMG_NOTE))
+    if not components.ready():
+        return Result(text, note="文档里的 %d 张图片：%s" % (n, NEED_NOTE))
+    import numpy as np
+    import cv2
+    got, confs = [], []
+    for i, blob in enumerate(images[:MAX_DOC_IMAGES], 1):
+        img = cv2.imdecode(np.frombuffer(blob, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            continue
+        t, c = ocr_array(img)
+        if t.strip():
+            got.append("【图片 %d·识别】\n%s" % (i, t))
+            confs.append(c)
+    note = "识别了文档里的 %d 张图片" % min(n, MAX_DOC_IMAGES)
+    if n > MAX_DOC_IMAGES:
+        note += "，另有 %d %s" % (n - MAX_DOC_IMAGES, IMG_NOTE)
+    if not got:
+        return Result(text, note=note)
+    return Result("\n".join(([text] if text.strip() else []) + got), "mixed" if text.strip() else "ocr",
+                  sum(confs) / len(confs), note)
+
+
+def _read_docx(path, settings=None):
     import docx
-    d = docx.Document(path)
+    with open(path, "rb") as f:                 # 直接给路径时，个别扩展名会被拒绝
+        d = docx.Document(f)
     parts = [p.text for p in d.paragraphs if p.text.strip()]
     for t in d.tables:
         for row in t.rows:
@@ -502,12 +612,37 @@ def _read_docx(path):
                     cells.append(s)
             if cells:
                 parts.append(" | ".join(cells))
-    return "\n".join(parts)
+    body = d.element.body
+    # 正文以外、容易漏掉的：内容控件、文本框、图示、页眉页脚、脚注
+    have = set(parts)
+    extra = []
+    for tag in ("sdt", "txbxContent"):
+        for el in body.iter(_W + tag):
+            if not any(a.tag == _FALLBACK for a in el.iterancestors()):
+                extra += _xml_paras(el)
+    extra += _diagram_text(d.part)
+    images = _part_images(d.part, settings or {}, set())
+    for rel in d.part.rels.values():
+        if not rel.is_external and rel.reltype.rsplit("/", 1)[-1] in ("header", "footer", "footnotes", "endnotes"):
+            extra += _xml_paras(_part_xml(rel.target_part))
+    for t in extra:
+        if t not in have:
+            have.add(t)
+            parts.append(t)
+    return _with_images("\n".join(parts), images, path, settings or {"ocr_enabled": False})
 
 
 def _read_xlsx(path):
+    f = open(path, "rb")                        # 给文件而不是路径：扩展名是 .xls、.et 的新版表格也能读
+    try:
+        return _read_xlsx_file(f)
+    finally:
+        f.close()
+
+
+def _read_xlsx_file(f):
     import openpyxl
-    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    wb = openpyxl.load_workbook(f, read_only=True, data_only=True)
     parts, n = [], 0
     try:
         for ws in wb.worksheets:
@@ -525,9 +660,42 @@ def _read_xlsx(path):
     return "\n".join(parts)
 
 
-def _read_xls(path):
+def _open_xls(path):
     import xlrd
-    wb = xlrd.open_workbook(path, on_demand=True)
+    import xlrd.book
+    real = xlrd.book.evaluate_name_formula
+    if not getattr(real, "miwen", False):
+        # “名称管理器”里有它算不了的公式时，xlrd 会整份放弃。我们只要单元格里的字，用不到这些名称，跳过即可
+        def safe(*a, **k):
+            try:
+                real(*a, **k)
+            except Exception:
+                pass
+        safe.miwen = True
+        xlrd.book.evaluate_name_formula = safe
+    quiet = open(os.devnull, "w")
+    try:
+        try:
+            return xlrd.open_workbook(path, on_demand=True, logfile=quiet)
+        except UnicodeDecodeError:              # 没写明编码的老文件：按中文编码再试
+            return xlrd.open_workbook(path, on_demand=True, logfile=quiet, encoding_override="gb18030")
+    finally:
+        quiet.close()
+
+
+def _read_fake_xls(path):
+    """很多系统导出的“.xls”其实是网页或纯文字，只是用了 .xls 的扩展名。不是这种情况时返回 None。"""
+    text = _read_text(path)
+    head = text[:4000].lstrip("\ufeff \t\r\n").lower()
+    if not head or "\0" in text[:4000] or _looks_binary(text):
+        return None
+    if head.startswith("<") or "<table" in head:
+        return _read_html(path)
+    return "\n".join(" | ".join(c.strip() for c in line.split("\t") if c.strip()) for line in text.splitlines() if line.strip())
+
+
+def _read_xls(path):
+    wb = _open_xls(path)
     parts, n = [], 0
     for sh in wb.sheets():
         parts.append("【工作表】" + sh.name)
@@ -542,19 +710,93 @@ def _read_xls(path):
     return "\n".join(parts)
 
 
-def _read_pptx(path):
+def _read_pptx(path, settings=None):
     from pptx import Presentation
-    prs = Presentation(path)
-    parts = []
-    for i, slide in enumerate(prs.slides, 1):
-        parts.append("【第%d页】" % i)
-        for shape in slide.shapes:
+    with open(path, "rb") as f:
+        prs = Presentation(f)
+    parts, images, seen, words = [], [], set(), 0
+
+    def walk(shapes):
+        for shape in shapes:
+            if hasattr(shape, "shapes"):        # 组合图形：里面还有图形
+                walk(shape.shapes)
+                continue
             if shape.has_text_frame and shape.text_frame.text.strip():
                 parts.append(shape.text_frame.text)
             if getattr(shape, "has_table", False) and shape.has_table:
                 for row in shape.table.rows:
                     parts.append(" | ".join(c.text for c in row.cells))
-    return "\n".join(parts)
+    for i, slide in enumerate(prs.slides, 1):
+        parts.append("【第%d页】" % i)
+        k = len(parts)
+        walk(slide.shapes)
+        parts += _diagram_text(slide.part)
+        if slide.has_notes_slide:
+            tf = slide.notes_slide.notes_text_frame
+            if tf is not None and tf.text.strip():
+                parts.append("【备注】" + tf.text)
+        words += sum(len(x) for x in parts[k:])
+        images += _part_images(slide.part, settings or {}, seen)
+    res = _with_images("\n".join(parts) if words else "", images, path, settings or {"ocr_enabled": False})
+    if not words and not res.text:              # 一个字都没有：仍保留页数标记
+        res.text = "\n".join(parts)
+    return res
+
+
+def _read_ofd(path):
+    """OFD（电子发票、公文）：压缩包里的 XML，按位置把文字拼成行。"""
+    import zipfile
+    from lxml import etree
+    parser = etree.XMLParser(resolve_entities=False, huge_tree=True)
+    pages = []
+    images = 0
+    with zipfile.ZipFile(path) as z:
+        def order(n):
+            return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", n)]
+        names = sorted((n for n in z.namelist() if re.search(r"/(Pages|Tpls)/.*\.xml$", n, re.I)), key=order)
+        for name in names:
+            items = []
+            for el in etree.fromstring(z.read(name), parser).iter():
+                tag = el.tag.rsplit("}", 1)[-1] if isinstance(el.tag, str) else ""
+                if tag == "ImageObject":
+                    images += 1
+                if tag != "TextObject":
+                    continue
+                t = "".join(c.text or "" for c in el.iter() if isinstance(c.tag, str) and c.tag.endswith("TextCode"))
+                try:
+                    x, y, _w, h = (float(v) for v in el.get("Boundary", "").split())
+                except ValueError:
+                    x, y, h = 0, len(items), 1
+                if t.strip():
+                    items.append((y, x, h, t.strip()))
+            items.sort()
+            lines, cur, top = [], [], None
+            for y, x, h, t in items:
+                if top is not None and y - top > max(1.0, h * 0.5):
+                    lines.append(cur)
+                    cur = []
+                if not cur:
+                    top = y
+                cur.append((x, t))
+            if cur:
+                lines.append(cur)
+            if lines:
+                pages.append("\n".join(" ".join(t for _, t in sorted(line)) for line in lines))
+    if not pages and images:
+        return Result("", "text", note="这份 OFD 里是图片，图片里的字没有识别")
+    return Result("\n".join(pages))
+
+
+def _page_is_scan(page, n_text):
+    """有一点文字（例如电子页眉、页码），但整页其实是一张图：仍要做 OCR。"""
+    if n_text >= 150:
+        return False
+    try:
+        whole = abs(page.rect.width * page.rect.height) or 1
+        return any((b[2] - b[0]) * (b[3] - b[1]) > whole * 0.4
+                   for b in (i["bbox"] for i in page.get_image_info()))
+    except Exception:
+        return False
 
 
 def _read_old_office(path):
@@ -722,7 +964,7 @@ def _read_pdf(path, settings):
         n_pages = doc.page_count
     parts, confs, ocr_pages, text_pages = [], [], 0, 0
     skip_label = _skip_ocr(path, settings)
-    skipped = need = 0
+    skipped = need = over = 0
     can_ocr = components.ready()
     try:
         for i in range(n_pages):
@@ -731,9 +973,10 @@ def _read_pdf(path, settings):
             with FITZ_LOCK:
                 page = doc[i]
                 t = page.get_text("text").strip()
+                scan = len(t) < 20 or _page_is_scan(page, len(t))
             if i:
                 parts.append(PAGE_SEP)            # 每页前面一个分页符（空白页也算一页，页码才对得上）
-            if len(t) >= 20:
+            if not scan:
                 parts.append(t)
                 text_pages += 1
                 continue
@@ -743,6 +986,8 @@ def _read_pdf(path, settings):
                     parts.append(t)
                 if skip_label is not None:
                     skipped += 1
+                elif settings.get("ocr_enabled", True):
+                    over += 1
                 continue
             if not can_ocr:
                 if t:
@@ -757,6 +1002,8 @@ def _read_pdf(path, settings):
                 if c2 > c:
                     o, c = o2, c2
             ocr_pages += 1
+            if t and "".join(t.split()) not in "".join(o.split()):
+                parts.append(t)                  # 页眉等原有的文字也留着
             if o:
                 parts.append("【第%d页·识别】\n%s" % (i + 1, o))
                 confs.append(c)
@@ -777,6 +1024,8 @@ def _read_pdf(path, settings):
     conf = sum(confs) / len(confs) if confs else 0.0
     method = "mixed" if text_pages else "ocr"
     note = "OCR %d 页" % ocr_pages
+    if over:
+        note = "只识别了前 %d 页扫描页，后面还有 %d 页没有识别（可在“设置 → 常规”里调高页数）" % (ocr_pages, over)
     return Result(text, method, conf, note)
 
 
@@ -797,7 +1046,7 @@ def _office(path, ext, settings):
     key = "docx" if ext in DOCX_EXT else "xlsx" if ext in XLSX_EXT else "pptx"
     fn, members = readers[key]
     try:
-        return Result(fn(path))
+        return Result(fn(path)) if key == "xlsx" else fn(path, settings)
     except Exception as e:
         if real != "zip":
             raise
@@ -822,15 +1071,23 @@ def extract(path, settings):
     if ext in XLS_EXT:
         if _sniff(path) == "zip":
             return Result(_read_xlsx(path), note="实际是新版 xlsx 格式")
-        return Result(_read_xls(path))
+        try:
+            return Result(_read_xls(path))
+        except Exception:
+            text = _read_fake_xls(path) if _sniff(path) == "" else None
+            if text is None:
+                raise
+            return Result(text, note="实际是网页或文字文件，扩展名写成了 " + ext)
     if ext in OLD_OFFICE_EXT:
         if ext == ".doc" and _sniff(path) == "zip":
-            return Result(_read_docx(path), note="实际是新版 docx 格式")
+            return _read_docx(path, settings)
         if not settings.get("old_office_enabled", True):
             return Result("", "name", note="未启用旧版 doc 读取")
         return Result(_read_old_office(path))
     if ext in PDF_EXT:
         return _read_pdf(path, settings)
+    if ext in OFD_EXT:
+        return _read_ofd(path)
     if ext in IMAGE_EXT:
         if not settings.get("ocr_enabled", True):
             return Result("", "name", note="未启用 OCR")

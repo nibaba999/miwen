@@ -48,12 +48,23 @@ def child(mode, tmp):
     def say(name, ok, detail=""):
         out.write("%s %s %s\n" % ("OK" if ok else "FAIL", name, detail))
 
+    def ask(js, secs=30):
+        """让网页执行一句，最多等这么久；等不到就把各线程的位置写下来。"""
+        got = []
+        t = threading.Thread(target=lambda: got.append(win.evaluate_js(js)), daemon=True)
+        t.start()
+        t.join(secs)
+        if t.is_alive():
+            out.write("等不到网页回答：%s\n%s\n" % (js, interesting(g.dump())))
+            return "没有回答"
+        return got[0] if got else None
+
     def work():
         try:
             time.sleep(6)
             say("网页在轮询", b.last_poll > 0)
             # 让网页更频繁地找后台，放大“正好撞上”的机会
-            win.run_js("for (let i = 0; i < 6; i++) setInterval(() => window.pywebview.api.call('poll', []), 4)")
+            win.run_js("window.__load = [1, 2, 3].map(() => setInterval(() => window.pywebview.api.call('poll', []), 10)); 1")
             show = bg.show if mode == "new" else old_show
             t0 = time.time()
             for i in range(ROUNDS):
@@ -65,6 +76,11 @@ def child(mode, tmp):
             say("反复收起、唤出 %d 次" % ROUNDS, True, "%.0f 秒" % (time.time() - t0))
             if mode == "old":
                 return
+            # 撤掉压力，积压的请求应该很快处理完，网页照常工作
+            ask("window.__load.forEach(clearInterval); 1")
+            t0 = time.time()
+            back = ask("1 + 1", 40)
+            say("撤掉压力后网页很快恢复", back == 2, "%s，%.1f 秒" % (back, time.time() - t0))
             form = win.native
             h = winui.hwnd_of(form)
             time.sleep(2)
@@ -104,7 +120,7 @@ def child(mode, tmp):
             press(0x11, 0x12, 0x47)
             time.sleep(1)
             say("收起时按快捷键叫出窗口", bool(winui.user32.IsWindowVisible(h)) and not bg.hidden)
-            say("叫出后光标在搜索框里", win.evaluate_js("document.activeElement && document.activeElement.id") == "q")
+            say("叫出后光标在搜索框里", ask("document.activeElement && document.activeElement.id") == "q")
             if winui.is_front(h):
                 press(0x11, 0x12, 0x47)
                 say("在最前面时再按一次就收起", not winui.user32.IsWindowVisible(h))
@@ -159,6 +175,15 @@ def child(mode, tmp):
     webview.start(http_server=False)
 
 
+def interesting(text):
+    """同样的线程只留一份。"""
+    seen = {}
+    for part in text.split("\n\n"):
+        head, _, body = part.partition("\n")
+        seen.setdefault(body, [head, 0])[1] += 1
+    return "\n".join("%s（同样的共 %d 个）\n%s" % (h, n, b) for b, (h, n) in seen.items())[:9000]
+
+
 def run(mode):
     tmp = tempfile.mkdtemp()
     log = os.path.join(tmp, "progress.txt")
@@ -187,7 +212,7 @@ def main():
         stuck, rounds, _lines, hang = run("old")
         print("卡死：%s，完成 %d / %d 次，留下记录 %d 字" % (stuck, rounds, ROUNDS, len(hang)))
         if stuck:
-            print(hang[:6000])
+            print(interesting(hang))
             break
     print("== 新写法")
     bad = 0
@@ -196,7 +221,7 @@ def main():
         print("第 %d 遍：卡死 %s，完成 %d / %d 次" % (i + 1, stuck, rounds, ROUNDS))
         print("\n".join(lines))
         if stuck:
-            print(hang[:6000])
+            print(interesting(hang))
         bad += stuck or rounds != ROUNDS or lines[-1:] != ["END"] or any(x.startswith("FAIL") for x in lines)
     print("结果：%s" % ("没有通过" if bad else "全部通过"))
     return 1 if bad else 0

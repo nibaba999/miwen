@@ -16,6 +16,7 @@ import zlib
 
 import query as Q
 import pinyin
+import textnorm
 
 SCHEMA_VERSION = "3"
 
@@ -119,18 +120,17 @@ def _cut(text, k):
 
 
 def _find_snip(s, terms):
-    low = s.lower()
     for t in terms:
-        i = low.find(t)
-        if i >= 0:
-            return _cut(s, i)
+        k = textnorm.find(s, t)
+        if k:
+            return _cut(s, k[0])
     return None
 
 
 def _snip(v, *terms):
     """摘要：依次找关键词，取最先命中的那个词前后一段。
     压缩的文字边解压边找第一个关键词，找到就停（大文件不必全部解压）。"""
-    terms = [t.lower() for t in terms if t]
+    terms = [textnorm.norm(t).lower() for t in terms if t]
     if v is None or not terms:
         return None
     if isinstance(v, str):
@@ -146,13 +146,13 @@ def _snip(v, *terms):
                 continue
             start = max(len(low) - len(first), 0)
             text += chunk
-            low += chunk.lower()
+            low += textnorm.norm(chunk).lower()
             k = low.find(first, start)
             if k >= 0:
                 if k + 110 > len(text) and i + step < len(v):
                     text += dec.decode(dz.decompress(v[i + step:i + 2 * step]))
                 return _cut(text, k)
-        return _find_snip(text, terms[1:]) if len(terms) > 1 else None
+        return _find_snip(text, terms)
     except Exception:
         return _find_snip(unzip_text(v) or "", terms)
 
@@ -198,6 +198,8 @@ class DB:
         self._create_fts()
         self.conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('schema', ?)", (SCHEMA_VERSION,))
         self._init_pinyin()
+        if not self.conn.execute("SELECT 1 FROM files LIMIT 1").fetchone():
+            self.conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('norm', '1')")     # 新索引：一开始就是统一写法
         self.conn.commit()
         if old == "2":
             self.rebuild_fts()
@@ -269,7 +271,37 @@ class DB:
             self._insert_fts(self.get(fid))
         c.execute("INSERT INTO files_fts(files_fts) VALUES ('optimize')")
         c.execute("INSERT INTO files_cjk(files_cjk) VALUES ('optimize')")
+        c.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('norm', '1')")
         c.commit()
+
+    def normalize_index(self, progress=lambda done, total: None, stopped=lambda: False, pause=lambda: None):
+        """旧索引升级：把写法不统一的文件（全角、繁体等）在搜索索引里换成统一写法。不用重读文件；中途停下，下次接着做。"""
+        if self.get_meta("norm") == "1":
+            return 0
+        total = self.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+        at, done, changed = int(self.get_meta("norm_at") or 0), 0, 0
+        while not stopped():
+            ids = [r[0] for r in self.conn.execute("SELECT id FROM files WHERE id>? ORDER BY id LIMIT 200", (at,))]
+            if not ids:
+                self.conn.execute("DELETE FROM meta WHERE k='norm_at'")
+                self.set_meta("norm", "1")
+                break
+            for fid in ids:
+                r = self.get(fid)
+                if any(textnorm.for_index(x) != x for x in (r["name"], self._meta_text(r), r["content"] or "")):
+                    self._sync_fts(fid)
+                    changed += 1
+            at = ids[-1]
+            self.set_meta("norm_at", at)          # 同时提交
+            done += len(ids)
+            progress(min(done, total), total)
+            pause()
+        return changed
+
+    def maybe_cut(self, limit):
+        """文字长度正好到了旧上限的文件编号：当时可能没读全。"""
+        return {r[0] for r in self.conn.execute(
+            "SELECT id FROM files WHERE length(content)>? AND length(unz(content))>=?", (limit // 60, limit))}
 
     def size_info(self):
         """索引占用的磁盘空间（字节），以及可以回收的空闲部分。"""
@@ -325,7 +357,7 @@ class DB:
             self._insert_fts(row)
 
     def _insert_fts(self, row):
-        name, meta, content = row["name"], self._meta_text(row), row["content"] or ""
+        name, meta, content = (textnorm.for_index(x) for x in (row["name"], self._meta_text(row), row["content"] or ""))
         self.conn.execute("INSERT INTO files_fts(rowid, name, meta) VALUES (?,?,?)", (row["id"], name, meta))
         self.conn.execute("INSERT INTO files_cjk(rowid, name, meta, content) VALUES (?,?,?,?)",
                           (row["id"], cjk_split(name), cjk_split(meta), cjk_split(content)))
@@ -339,8 +371,10 @@ class DB:
             r = self.conn.execute("SELECT id FROM files WHERE path=?", (path,)).fetchone()
             fid = r["id"] if r else None
         if fid is not None:
-            prev = self.conn.execute("SELECT content, ai_at, needs_review FROM files WHERE id=?",
+            prev = self.conn.execute("SELECT content, ai_at, needs_review, method FROM files WHERE id=?",
                                      (fid,)).fetchone()
+            if prev and prev["method"] == method and method in ("ocr", "mixed") and (prev["content"] or "") == (content or ""):
+                needs_review = prev["needs_review"]          # 重读后文字没变：你已经结束的复核不再冒出来
             if prev and prev["ai_at"] and (prev["content"] or "") == (content or ""):
                 # 只是修改时间变了、内容没变：保留 AI 整理结果
                 self.conn.execute(
@@ -379,6 +413,23 @@ class DB:
             self.conn.execute("UPDATE files SET alias=?, remark=?, needs_review=? WHERE id=?",
                               (alias or None, remark or None, int(needs_review), fid))
         self._sync_fts(fid)
+        self.conn.commit()
+
+    def review_rows(self):
+        """所有需复核的文件：(编号, 路径, 别名, 有没有认出字)。"""
+        return [tuple(r) for r in self.conn.execute(
+            "SELECT id, path, alias, (content IS NOT NULL AND length(content)>0) FROM files"
+            " WHERE needs_review=1 AND kind!='文件夹' ORDER BY path")]
+
+    def review_set(self, rows, needs_review):
+        """成批改复核标记和别名。rows：[(编号, 别名)]。"""
+        for fid, alias in rows:
+            old = self.conn.execute("SELECT alias FROM files WHERE id=?", (fid,)).fetchone()
+            if old is None:
+                continue
+            self.conn.execute("UPDATE files SET needs_review=?, alias=? WHERE id=?", (needs_review, alias or None, fid))
+            if (old[0] or "") != (alias or ""):
+                self._sync_fts(fid)
         self.conn.commit()
 
     def get_by_path(self, path):
@@ -440,6 +491,15 @@ class DB:
 
     # ---------------- 搜索 ----------------
     def _text_clause(self, v, scope):
+        """不同写法（全角、繁体等）统一后再查；旧索引还没升级完时，原来的写法也一起查。"""
+        n = textnorm.norm(v)
+        c, p = self._text_clause_one(n, scope)
+        if n != v and (self.get_meta("norm") != "1" or not self.has_fts or len(v) < 3):
+            c2, p2 = self._text_clause_one(v, scope)
+            c, p = "(%s OR %s)" % (c, c2), p + p2
+        return c, p
+
+    def _text_clause_one(self, v, scope):
         """scope: all / name / content"""
         parts, params = [], []
         if scope in ("all", "name"):
@@ -597,6 +657,7 @@ class DB:
                                      params + [limit]).fetchall()
         if terms:
             rows = self._add_snips(rows, ([x for x in terms if x][:4] + ["", "", "", ""])[:4], cancelled)
+            terms = terms + surface_forms(rows, terms)
         return rows, terms, total, (time.perf_counter() - t0) * 1000
 
     PREFIX_SECS = 1.5    # “按词开头匹配”最多查这么久；超时就改成只匹配完整的词（搜 1、13 这种短数字时）
@@ -673,15 +734,30 @@ class _Row(dict):
         self.update(extra)
 
 
+def surface_forms(rows, terms, most=12):
+    """搜索词在文件里实际的其他写法（搜“2024”、文件里是“２０２４”），用来高亮。"""
+    out = []
+    for r in rows[:300]:
+        for s in (r["name"], r["snip"] or ""):
+            for t in terms:
+                k = textnorm.find(s, t) if t and (not s.isascii() or "-" in s) else None
+                x = s[k[0]:k[1]] if k else ""
+                if x and x.lower() != t.lower() and x not in out and x not in terms:
+                    out.append(x)
+                    if len(out) >= most:
+                        return out
+    return out
+
+
 def _score(row, terms):
     s = 0.0
     name = (row["alias"] or "") + " " + (row["ai_title"] or "") + " " + row["name"]
-    low = name.lower()
+    low = textnorm.norm(name).lower()
     for t in terms:
-        tl = t.lower()
+        tl = textnorm.norm(t).lower()
         if tl in low:
             s += 10
-            if row["name"].lower().startswith(tl):
+            if textnorm.norm(row["name"]).lower().startswith(tl):
                 s += 3
         if t in (row["ai_people"] or "") or t in (row["ai_type"] or ""):
             s += 6

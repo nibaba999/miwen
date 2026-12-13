@@ -332,13 +332,14 @@ class ListView {
 
   detailHtml(d) {
     const kv = [];
+    const partial = /只收录了|没有识别/.test(d.note || "");        // 没读全：醒目地说明，免得以为文件里没有
     kv.push(["类型", esc(d.type ? `${d.type}（${d.kind}）` : d.kind)]);
     if (d.people) kv.push(["人员", esc(d.people)]);
     if (d.date) kv.push(["日期", esc(d.date)]);
     if (d.size_h) kv.push(["大小", esc(d.size_h)]);
     kv.push(["修改时间", esc(d.mtime_h)]);
     kv.push(["读取方式", esc(d.method) + (d.status_cls === "review" ? ` <span class="pill review">需复核</span>` : "")]);
-    if (d.note && d.status_cls !== "error") kv.push(["说明", esc(d.note)]);
+    if (d.note && d.status_cls !== "error" && !partial) kv.push(["说明", esc(d.note)]);
     if (d.remark) kv.push(["备注", esc(d.remark)]);
     const ai = d.ai_title ? `<div class="ai-box"><div class="h">${icon("spark", "s")}AI 整理结果</div>
         ${d.summary ? `<div>${esc(d.summary)}</div>` : ""}${d.keywords ? `<div class="muted small" style="margin-top:4px">关键词：${esc(d.keywords)}</div>` : ""}
@@ -353,6 +354,7 @@ class ListView {
       <h2 class="selectable">${hl(d.title, this.terms)}</h2>${d.renamed ? `<div class="orig">原文件名：${esc(d.name)}</div>` : ""}
       <div class="path" data-d="copy" title="点击复制完整路径">${icon("copy", "s")}<span>${esc(d.path)}</span></div>
       ${!d.exists ? `<div class="notice warn" style="margin-top:10px">${icon("alert", "s")}<div>文件当前找不到（可能已移动，或所在 U 盘 / 网络盘未连接）。</div></div>` : ""}
+      ${partial ? `<div class="notice warn" style="margin-top:10px">${icon("alert", "s")}<div>这个文件没有读全：${esc(d.note)}</div></div>` : ""}
       <div class="acts"><button class="btn primary" data-d="open">${icon("open", "s")}打开</button>
         <button class="btn" data-d="reveal">${icon("locate", "s")}所在位置</button>${quick}${basket}${aiBtn}
         <button class="btn" data-d="edit">${icon("edit", "s")}别名 / 备注</button></div>
@@ -809,13 +811,25 @@ async function pageOrganize() {
       <div class="card"><div class="card-h"><h3>重复文件</h3><span class="sub">内容完全一样的文件（不只是名字一样）</span>
         <div class="r"><button class="btn sm" id="og-dup">${icon("search", "s")}查找重复文件</button></div></div>
         <div class="card-b" id="og-dup-body"><div class="muted small">比较已索引文件的内容，找出完全相同的副本，看看哪些可以清理。觅文只列出来，<b>不会删除或移动任何文件</b>，要不要清理由你决定。</div></div></div>
-      <div class="card"><div class="card-h"><h3>需复核的文件</h3><span class="sub">图片或扫描件识别把握不大、没识别出字，或你手动标记的</span></div>
-        <div class="card-b" style="padding:6px 0 0"><div id="og-list" style="height:440px;display:flex;flex-direction:column"></div></div></div>
+      <div class="card"><div class="card-h"><h3>需复核的文件</h3><span class="sub">图片或扫描件识别把握不大、没识别出字，或你手动标记的</span>
+        <div class="r"><div class="seg" id="og-mode"><button data-m="folder">按文件夹</button><button data-m="file">逐个看</button></div></div></div>
+        <div class="card-b" id="og-folders"></div>
+        <div class="card-b" id="og-files" style="padding:6px 0 0" hidden><div id="og-list" style="height:440px;display:flex;flex-direction:column"></div></div></div>
     </div></div>`;
   $("#og-err").onclick = () => go("index");
   $("#og-rev").onclick = () => aiOrganize("review");
   $("#og-dup").onclick = findDupes;
   $("#og-all").onclick = () => aiOrganize("all");
+  $$("#og-mode button").forEach((b) => (b.onclick = () => { S.revMode = b.dataset.m; reviewMode(); }));
+  reviewMode();
+}
+
+async function reviewMode() {
+  const mode = S.revMode || "folder";
+  $$("#og-mode button").forEach((b) => b.classList.toggle("on", b.dataset.m === mode));
+  $("#og-folders").hidden = mode !== "folder";
+  $("#og-files").hidden = mode !== "file";
+  if (mode === "folder") { S.views.organize = null; return renderReviewFolders(); }
   const v = (S.views.organize = new ListView($("#og-list"), {
     empty: () => `<div class="empty"><div class="ill" style="background:var(--green-weak);color:var(--green)">${icon("check")}</div><h3>没有需要复核的文件</h3><p>识别都很顺利。</p></div>`,
   }));
@@ -823,6 +837,87 @@ async function pageOrganize() {
   $("#og-list").style.height = r.total ? Math.min(520, Math.max(380, 90 + r.total * 60)) + "px" : "240px";
   v.setHead(r.total ? `共 <b>${r.total}</b> 个。点选文件可在右侧查看识别出的文字，并设置别名、取消复核标记。` : "");
   v.setRows(r.rows);
+}
+
+// ---------- 按文件夹结束复核：同一个文件夹里的图片统一起个名称，一次处理完 ----------
+async function renderReviewFolders() {
+  const box = $("#og-folders");
+  const r = await api("review_folders");
+  if (!box.isConnected || (S.revMode || "folder") !== "folder") return;
+  if (!r.total) {
+    box.innerHTML = `<div class="empty"><div class="ill" style="background:var(--green-weak);color:var(--green)">${icon("check")}</div><h3>没有需要复核的文件</h3><p>识别都很顺利，或者你都处理完了。</p></div>`;
+    return;
+  }
+  box.innerHTML = `<div class="small muted">共 <b>${fmtNum(r.total)}</b> 个，在 ${fmtNum(r.folders.length + r.more)} 个文件夹里。点开一个文件夹看看是什么，给里面的文件统一起个名称，以后按名称就能搜到；原文件名不会变。</div>
+    <div class="row wrap rv-bar"><label class="rv-all"><input type="checkbox" id="rv-all"> 全选</label>
+      <button class="btn sm" id="rv-done" disabled>选中的直接结束复核</button><span class="spacer"></span>
+      ${r.empty ? `<button class="btn sm ghost" id="rv-empty" title="普通照片里本来就没有字，不需要复核">没认出字的 ${fmtNum(r.empty)} 个全部结束复核</button>` : ""}</div>
+    <div class="rv-list">${r.folders.map((f, i) => `<div class="rv" data-i="${i}"><div class="rv-h"><input type="checkbox" aria-label="选中 ${esc(f.name)}">
+      <button class="rv-t" aria-expanded="false">${icon("folder", "s")}<b>${esc(f.name)}</b><span class="muted small path" title="${esc(f.path)}">${esc(f.path)}</span>
+      <span class="tag">${fmtNum(f.count)} 个</span>${f.empty ? `<span class="muted small">${f.empty === f.count ? "都没认出字" : "没认出字 " + fmtNum(f.empty)}</span>` : ""}</button></div><div class="rv-b" hidden></div></div>`).join("")}
+      ${r.more ? `<div class="muted small" style="padding:8px">还有 ${fmtNum(r.more)} 个文件夹，处理完上面的会接着显示。</div>` : ""}</div>`;
+  const rows = $$(".rv", box);
+  const picked = () => rows.filter((el) => $(".rv-h input", el).checked).map((el) => r.folders[+el.dataset.i]);
+  const sync = () => {
+    const p = picked(), n = p.reduce((a, f) => a + f.count, 0);
+    $("#rv-done").disabled = !p.length;
+    $("#rv-done").textContent = p.length ? `选中的 ${fmtNum(p.length)} 个文件夹（${fmtNum(n)} 个文件）直接结束复核` : "选中的直接结束复核";
+    $("#rv-all").checked = p.length === r.folders.length;
+  };
+  $("#rv-all").onchange = (e) => { $$(".rv-h input", box).forEach((c) => (c.checked = e.target.checked)); sync(); };
+  $$(".rv-h input", box).forEach((c) => (c.onchange = sync));
+  $("#rv-done").onclick = () => finishReview({ folders: picked().map((f) => f.path) });
+  if ($("#rv-empty")) $("#rv-empty").onclick = async () => {
+    if (await confirmBox("结束复核", `把没认出字的 <b>${fmtNum(r.empty)}</b> 个文件全部结束复核？多半是普通照片。文件本身不会变，也可以撤销。`, "结束复核")) finishReview({ empty: true });
+  };
+  rows.forEach((el) => {
+    const head = $(".rv-t", el), body = $(".rv-b", el);
+    head.onclick = () => {
+      body.hidden = !body.hidden;
+      head.setAttribute("aria-expanded", String(!body.hidden));
+      if (!body.hidden && !body.dataset.ok) { body.dataset.ok = 1; reviewFolderBody(body, r.folders[+el.dataset.i]); }
+    };
+  });
+  if (rows.length === 1) $(".rv-t", rows[0]).click();
+}
+
+async function finishReview(p) {
+  const x = await api("review_finish", p);
+  if (x.error) return toast(x.error, "err");
+  await refreshState();
+  await renderReviewFolders();
+  toastAction(`${fmtNum(x.count)} 个文件已结束复核${x.named ? `，其中 ${fmtNum(x.named)} 个起了名称` : ""}`, "撤销", async () => {
+    const u = await api("review_undo");
+    toast(`已恢复 ${fmtNum(u.count)} 个文件`, "ok");
+    await refreshState();
+    if (S.page === "organize" && (S.revMode || "folder") === "folder") renderReviewFolders();
+  });
+}
+
+function reviewFolderBody(body, f) {
+  const no = (i) => String(i).padStart(Math.max(2, String(f.count).length), "0");
+  body.innerHTML = `<div class="rv-th"></div>
+    <div class="row wrap" style="gap:8px"><input class="input rv-name" maxlength="80" value="${esc(f.suggest)}" placeholder="例如：2024 级新生报到照片" aria-label="统一名称">
+      <button class="btn primary sm" data-x="name">统一命名并结束复核</button><button class="btn sm" data-x="plain">不命名，直接结束</button></div>
+    <div class="hint">${f.count > 1 ? `会依次叫“名称 ${no(1)}”“名称 ${no(2)}”…，` : ""}只是觅文里的别名，已经起过别名的不改。</div>`;
+  const name = $(".rv-name", body), th = $(".rv-th", body);
+  const named = () => {
+    if (!name.value.trim()) { toast("请先填统一名称，或点“不命名，直接结束”"); return name.focus(); }
+    finishReview({ folders: [f.path], name: name.value });
+  };
+  $('[data-x="name"]', body).onclick = named;
+  name.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) named(); };
+  $('[data-x="plain"]', body).onclick = () => finishReview({ folders: [f.path] });
+  let html = "", n = 0;
+  const more = async () => {
+    const d = await api("review_folder", f.path, n);
+    n += d.rows.length;
+    html += d.rows.map((x) => `<button class="rv-i" data-id="${x.id}" title="打开 ${esc(x.name)}">${x.thumb ? `<img src="${x.thumb}" alt="">` : icon("file")}<span>${esc(x.alias || x.name)}</span></button>`).join("");
+    th.innerHTML = html + (n < d.total ? `<button class="btn sm ghost rv-more">再看 12 个（还有 ${fmtNum(d.total - n)} 个）</button>` : "");
+    $$(".rv-i", th).forEach((b) => (b.onclick = async () => { const o = await api("open", +b.dataset.id); if (o.error) toast(o.error, "err"); }));
+    if ($(".rv-more", th)) $(".rv-more", th).onclick = more;
+  };
+  more();
 }
 
 async function findDupes() {

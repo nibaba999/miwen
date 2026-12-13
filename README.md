@@ -230,6 +230,7 @@ python tests/run_tests.py      # 465 项全功能自动化测试（用本地假 
 | 文件 | 干啥的 |
 |---|---|
 | `app.py` | 桌面窗口入口 |
+| `winui.py` / `guard.py` | 窗口与全局快捷键 / 卡死记录与恢复 |
 | `backend.py` | 界面调用的所有后台接口 |
 | `agent.py` / `cli.py` | 给 AI 助手用的只读命令行和 MCP 服务 |
 | `skills/miwen/` | 通用 Skill（SKILL.md） |

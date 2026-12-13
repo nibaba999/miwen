@@ -31,6 +31,7 @@ import quota
 import watcher as W
 from db import DB, Cancelled, snippet
 import indexer
+import textnorm
 import winui
 from indexer import Indexer, parse_exts
 
@@ -757,6 +758,59 @@ class Backend:
             rows, terms, total, ms = self.db.search("", review_only=True, sort="mtime", desc=True, limit=limit)
             return {"rows": [self._row(r) for r in rows], "total": total}
 
+    # ---------- 按文件夹一次复核完 ----------
+    def review_folders(self, limit=300):
+        """需复核的文件按所在文件夹归在一起，多的排前面。"""
+        with self.lock:
+            rows = self.db.review_rows()
+        by = {}
+        for fid, path, alias, has in rows:
+            f = by.setdefault(os.path.dirname(path), [0, 0])
+            f[0] += 1
+            f[1] += not has
+        out = [{"path": d, "name": os.path.basename(d) or d, "count": n, "empty": e, "suggest": _folder_title(d, self.settings.get("roots", []))}
+               for d, (n, e) in by.items()]
+        out.sort(key=lambda x: (-x["count"], x["path"]))
+        return {"total": len(rows), "empty": sum(x["empty"] for x in out), "folders": out[:limit], "more": max(0, len(out) - limit)}
+
+    def review_folder(self, folder, offset=0, n=12):
+        """一个文件夹里需复核的文件（带缩略图，帮你认出这是什么）。"""
+        with self.lock:
+            rows = [r for r in self.db.review_rows() if os.path.dirname(r[1]) == folder]
+        offset = max(0, int(offset))
+        out = []
+        for fid, path, alias, has in rows[offset:offset + n]:
+            kind = extractors.kind_of(os.path.splitext(path)[1].lower())
+            out.append({"id": fid, "name": os.path.basename(path), "alias": alias or "", "thumb": thumbnail(path, kind, (220, 160))})
+        return {"rows": out, "total": len(rows)}
+
+    def review_finish(self, p):
+        """成批结束复核。p: folders（文件夹列表）或 empty=True（所有没认出字的）；name：统一名称，可以不填。
+        有统一名称时写成别名“名称 001”，已经有别名的不动。原文件名不变。"""
+        folders, name = set(p.get("folders") or []), " ".join(str(p.get("name") or "").split())[:80]
+        with self.lock:
+            rows = [r for r in self.db.review_rows()
+                    if os.path.dirname(r[1]) in folders or (p.get("empty") and not r[3])]
+            if not rows:
+                return {"count": 0}
+            new, i = [], 0
+            width = max(2, len(str(len(rows))))
+            for fid, path, alias, has in rows:
+                if name and not alias:
+                    i += 1
+                    alias = name if len(rows) == 1 else "%s %0*d" % (name, width, i)
+                new.append((fid, alias))
+            self._review_undo = [(r[0], r[2]) for r in rows]
+            self.db.review_set(new, 0)
+        return {"count": len(rows), "named": i}
+
+    def review_undo(self):
+        """撤销上一次成批结束复核。"""
+        with self.lock:
+            rows, self._review_undo = getattr(self, "_review_undo", None) or [], None
+            self.db.review_set(rows, 1)
+        return {"count": len(rows)}
+
     # ================= 文件夹 =================
     def roots_info(self):
         out = []
@@ -1268,13 +1322,26 @@ def suggest_queries(db, roots):
     return out[:6]
 
 
+def _folder_title(folder, roots):
+    """统一名称的建议：文件夹名；像“附件”“2024”这种看不出内容的，前面加上一级文件夹。"""
+    stop = {os.path.normcase(os.path.normpath(r)) for r in roots}
+    out, d = [], folder
+    for _ in range(3):
+        name = os.path.basename(d.rstrip("\\/"))
+        if not name:
+            break
+        out.insert(0, name)
+        if extractors._meaningful(name) and name.strip().lower() not in extractors.GENERIC_DIRS or os.path.normcase(os.path.normpath(d)) in stop:
+            break
+        d = os.path.dirname(d)
+    return " ".join(out)
+
+
 def _context(text, terms, width=40):
-    low = text.lower()
     for t in terms:
-        i = low.find(t.lower()) if t else -1
-        if i >= 0:
-            a = max(0, i - width)
-            return " ".join(text[a:i + len(t) + width].split())
+        k = textnorm.find(text, t) if t else None
+        if k:
+            return " ".join(text[max(0, k[0] - width):k[1] + width].split())
     return ""
 
 
@@ -1286,7 +1353,7 @@ class Bridge:
         "export", "export_list", "open_any", "stop_job", "index_now", "activity_list", "job_info",
         "ai_extract", "export_extract", "suggest",
         "update_info", "update_check", "update_download", "update_cancel", "update_open_page", "components_info", "components_download", "components_cancel", "export_report", "open_logs", "find_duplicates", "guide_folders", "estimate_folder", "update_install",
-        "ai_plan", "ai_run", "review_list", "roots_info", "roots_set", "roots_add", "roots_remove",
+        "ai_plan", "ai_run", "review_list", "review_folders", "review_folder", "review_finish", "review_undo", "roots_info", "roots_set", "roots_add", "roots_remove",
         "pick_folder", "pick_save", "settings_get", "settings_save", "provider_new", "provider_test",
         "usage_summary", "index_storage", "index_compact", "index_move",
         "hotkey_info", "hotkey_set", "agent_info", "agent_save_skill", "agent_clear_log",
