@@ -298,6 +298,9 @@ class DB:
             pause()
         return changed
 
+    def indexed_since(self, t):
+        return {r[0] for r in self.conn.execute("SELECT id FROM files WHERE indexed_at>=?", (t,))}
+
     def maybe_cut(self, limit):
         """文字长度正好到了旧上限的文件编号：当时可能没读全。"""
         return {r[0] for r in self.conn.execute(

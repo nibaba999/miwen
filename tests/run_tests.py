@@ -1437,6 +1437,30 @@ def gap_tests(tmp):
           and not up(".pdf", "ocr", "OCR 3 页", 3, s) and not up(".jpg", "ocr", "", 3, s) and not up(".doc", "text", "", 3, s) and not up(".docx", "text", "", 4, s))
 
 
+    # 升级重读中途停下：下次接着做，不从头再来
+    d1 = os.path.join(tmp, "升级重读")
+    os.makedirs(d1)
+    for i in range(3):
+        d = docx.Document()
+        d.add_paragraph("升级重读测试 %d" % i)
+        d.save(os.path.join(d1, "%d.docx" % i))
+    db = dbm.DB(os.path.join(tmp, "升级重读.db"))
+    s1 = dict(s, roots=[d1])
+    indexer.Indexer(db, s1).run()
+    old = time.time() - 1000
+    db.conn.execute("UPDATE files SET indexed_at=?", (old,))
+    db.set_meta("extract_version", 3)
+    db.conn.execute("DELETE FROM meta WHERE k LIKE 'upgrade_%'")
+    db.set_meta("upgrade_%d" % extractors.VERSION, old + 500)          # 上次停在一半：0.docx 已经重读过
+    db.conn.execute("UPDATE files SET indexed_at=? WHERE name='0.docx'", (old + 600,))
+    db.commit()
+    st = indexer.Indexer(db, s1).run()
+    check("升级重读停下后接着做，已重读的不再来一遍", st["updated"] == 2 and db.get_meta("extract_version") == str(extractors.VERSION), st)
+    st = indexer.Indexer(db, s1).run()
+    check("重读完就不再重读", st["updated"] == 0, st)
+    db.close()
+
+
 def variant_tests(tmp):
     """同一个词的不同写法。"""
     import textnorm as T

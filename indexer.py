@@ -392,6 +392,14 @@ class Indexer:
         old_ver = int(self.db.get_meta("extract_version") or 0)
         retry_errors = old_ver != extractors.VERSION
         cut_before = self.db.maybe_cut(200_000) if retry_errors and 0 < old_ver < 4 else set()   # 以前每个文件只留前 20 万字
+        redone = set()                           # 升级后的重读中途停下过：已经重读的不再来一遍
+        if retry_errors:
+            key = "upgrade_%d" % extractors.VERSION
+            since = self.db.get_meta(key)
+            if since:
+                redone = self.db.indexed_since(float(since))
+            else:
+                self.db.set_meta(key, time.time())
         if self.db.get_meta("norm") != "1":
             self.db.normalize_index(lambda d, t: self.on_progress("正在升级搜索索引（支持全角、繁体等写法）…", d, t),
                                     self._stop.is_set, self.gov.wait)
@@ -419,7 +427,7 @@ class Indexer:
                     # 反过来：这种类型现在设为只索引名称，但以前读过内容 → 去掉内容，省空间
                     drop = not is_dir and not readable and old[3] in ("text", "ocr", "mixed")
                     # 读取程序升级、这类文件的读法改进了（如旧版 doc）→ 重读一次
-                    upgraded = retry_errors and old[3] != "name" and (
+                    upgraded = retry_errors and old[0] not in redone and old[3] != "name" and (
                         old[0] in cut_before or extractors.reread_on_upgrade(os.path.splitext(p)[1].lower(), old[3], old[4], old_ver, s))
                     # 以前因“名称已说明内容”跳过了 OCR，现在改成全部识别 → 重读
                     want_ocr = (s.get("ocr_mode", "smart") == "all" and s.get("ocr_enabled", True)
@@ -427,7 +435,7 @@ class Indexer:
                     # 以前缺文字识别组件，现在下载好了 → 补做
                     if extractors.NEED_NOTE in (old[4] or "") and s.get("ocr_enabled", True) and components.ready():
                         want_ocr = True
-                    if not drop and not (readable and ((old[3] == "error" and retry_errors) or upgraded
+                    if not drop and not (readable and ((old[3] == "error" and retry_errors and old[0] not in redone) or upgraded
                                                        or (old[3] == "name" and not old[4]) or want_ocr)):
                         stats["unchanged"] += 1
                         continue
@@ -479,6 +487,7 @@ class Indexer:
         stats["stopped"] = self._stop.is_set()
         if not stats["stopped"]:
             self.db.set_meta("extract_version", extractors.VERSION)
+            self.db.set_meta("upgrade_%d" % extractors.VERSION, "")     # 升级重读做完了
             self._tidy()
         return stats
 
