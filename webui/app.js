@@ -175,6 +175,13 @@ class ListView {
       const it = e.target.closest(".item");
       if (it && !e.target.closest(".acts")) this.openFile(+it.dataset.id);
     });
+    this.list.addEventListener("contextmenu", (e) => {
+      const it = e.target.closest(".item");
+      if (!it) return;
+      e.preventDefault();
+      this.select(+it.dataset.id, false);
+      this.menu(+it.dataset.id, e.clientX, e.clientY);
+    });
     this.loadDetail = debounce((id) => this._loadDetail(id), 60);
   }
 
@@ -257,6 +264,33 @@ class ListView {
   async openFile(id, how = "open") {
     const r = await api("open", id, how);
     if (r.error) toast(r.error, "err");
+    else if (how === "copy") toast("已复制文件，可以粘贴到文件夹、微信等", "ok");
+  }
+
+  /* 右键菜单 */
+  menu(id, x, y) {
+    const r = this.rows.find((v) => v.id === id);
+    if (!r) return;
+    const folder = r.kind === "文件夹";
+    showMenu(x, y, [
+      ["open", "打开", "Enter", () => this.openFile(id)],
+      ["locate", "打开所在位置", MOD() + "Enter", () => this.openFile(id, "reveal")],
+      S.isMac && ["eye", "快速查看", "空格", () => this.openFile(id, "quicklook")],
+      null,
+      ["copy", folder ? "复制文件夹" : "复制文件", MOD() + "C", () => this.openFile(id, "copy")],
+      ["copy", "复制完整路径", S.isMac ? "⇧⌘C" : "Ctrl+Shift+C", () => this.copyPath(id)],
+      ["copy", "复制名称", "", () => copyText(r.name)],
+      (!folder || S.st.can_props) && null,
+      !folder && (this.o.removable
+        ? ["x", "移出材料篮", "", async () => { await api("basket_remove", [id]); if (this.o.onRemove) this.o.onRemove(id); refreshState(); }]
+        : [r.in_basket ? "x" : "basket", r.in_basket ? "移出材料篮" : "加入材料篮", "", () => this.toggleBasket(id)]),
+      S.st.can_props && ["info", "属性", "Alt+Enter", () => this.openFile(id, "props")],
+    ]);
+  }
+
+  async copyPath(id) {
+    const d = await api("detail", id, []);
+    if (d.error) toast(d.error, "err"); else copyText(d.path);
   }
 
   async toggleBasket(id) {
@@ -368,6 +402,38 @@ class ListView {
 
   current() { return this.rows.find((r) => r.id === this.sel); }
 }
+
+// ================= 右键菜单 =================
+/* items：[图标, 文字, 快捷键, 动作]；null = 分隔线；false = 不显示 */
+function showMenu(x, y, items) {
+  closeMenu();
+  items = items.filter((i) => i !== false && i !== undefined);
+  const m = document.createElement("div");
+  m.className = "ctx"; m.id = "ctx"; m.setAttribute("role", "menu");
+  m.innerHTML = items.map((i, n) => (i ? `<button role="menuitem" data-n="${n}">${icon(i[0], "s")}<span>${esc(i[1])}</span><kbd>${esc(i[2])}</kbd></button>` : "<hr>")).join("");
+  document.body.appendChild(m);
+  m.style.left = Math.max(6, Math.min(x, innerWidth - m.offsetWidth - 6)) + "px";
+  m.style.top = Math.max(6, Math.min(y, innerHeight - m.offsetHeight - 6)) + "px";
+  m.addEventListener("contextmenu", (e) => e.preventDefault());
+  m.addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (b) { closeMenu(); items[+b.dataset.n][3](); }
+  });
+}
+function closeMenu() { const m = $("#ctx"); if (m) m.remove(); }
+function menuKey(e) {
+  const bs = $$("#ctx button"), i = bs.indexOf(document.activeElement);
+  if (e.key === "ArrowDown") bs[(i + 1) % bs.length].focus();
+  else if (e.key === "ArrowUp") bs[(i <= 0 ? bs.length : i) - 1].focus();
+  else if (e.key === "Enter" && i >= 0) bs[i].click();
+  else closeMenu();
+  e.preventDefault(); e.stopPropagation();
+}
+document.addEventListener("mousedown", (e) => { if (!e.target.closest("#ctx")) closeMenu(); }, true);
+document.addEventListener("wheel", closeMenu, true);
+document.addEventListener("keydown", (e) => { if ($("#ctx") && !["Control", "Meta", "Shift", "Alt"].includes(e.key)) menuKey(e); }, true);
+window.addEventListener("blur", closeMenu);
+window.addEventListener("resize", closeMenu);
 
 // ================= 页面切换 =================
 function go(page, opt = {}) {
@@ -550,7 +616,7 @@ async function showSyntax() {
   ];
   modal({ title: "高级搜索语法", wide: true, body: `<p style="margin-top:0">平时直接输入关键词就够用了。需要更精确时，可以组合下面这些写法：</p>
     <table class="table syntax">${rows.map(([a, b, c]) => `<tr><td><code>${esc(a)}</code></td><td>${esc(b)}</td><td class="muted">${esc(c)}</td></tr>`).join("")}</table>
-    <p class="muted small">快捷键：${MOD()}F 搜索框 · ↑↓ 选择 · Enter 打开 · ${MOD()}Enter 打开所在位置${S.isMac ? " · 空格 快速查看" : ""} · Esc 清空</p>` });
+    <p class="muted small">快捷键：${MOD()}F 搜索框 · ↑↓ 选择 · Enter 打开 · ${MOD()}Enter 打开所在位置 · ${MOD()}C 复制文件${S.isMac ? " · 空格 快速查看" : ""} · Esc 清空</p>` });
 }
 
 // ================= AI 找（在搜索页里） =================
@@ -1154,6 +1220,7 @@ function setGeneral(body) {
       <small class="muted" style="display:block;margin-top:8px">建索引时觅文会自动降低自己的优先级，你在用其他软件时先让给它们。搜索不受影响，永远是全速。</small>
       <div style="margin-top:10px">${fieldHtml(["smart_speed", "bool", "智能调速", "你正在用键盘鼠标（最近 2 分钟内），或笔记本在用电池时，自动按“省力”跑；你离开电脑后再提速"])}</div>
     </div></div>
+    <div class="card" id="hkCard" hidden></div>
     <div class="card"><div class="card-h"><h3>图片和扫描件的文字识别（OCR）</h3></div><div class="card-b">
       <div id="compBox"></div>
       <label class="radio-line"><input type="radio" name="ocr_mode" value="smart" ${(S.cfg.ocr_mode || "smart") === "smart" ? "checked" : ""}>
@@ -1187,6 +1254,38 @@ function setGeneral(body) {
   renderStorage();
   renderUpdate();
   renderComponents();
+  renderHotkey();
+}
+
+// ---------- 全局快捷键（Windows） ----------
+async function renderHotkey(msg = "") {
+  const r = await api("hotkey_info"), card = $("#hkCard");
+  if (!card || !r.supported) return;
+  card.hidden = false;
+  const err = msg || r.error;
+  card.innerHTML = `<div class="card-h"><h3>全局快捷键</h3></div><div class="card-b">
+    <div class="row" style="gap:8px;flex-wrap:wrap"><input class="input" id="hkInput" readonly style="width:200px" value="${esc(r.value)}" placeholder="没有设置" aria-label="全局快捷键">
+      <button class="btn" id="hkReset">恢复默认</button><button class="btn ghost" id="hkOff">不用快捷键</button></div>
+    ${err ? `<div class="notice warn" style="margin-top:10px">${icon("alert", "s")}<div>${esc(err)}</div></div>` : ""}
+    <small class="muted" style="display:block;margin-top:8px">在任何软件里按一下就叫出觅文，光标直接在搜索框里；再按一下收起来。要换的话，点输入框后直接按新的组合键，马上生效。</small></div>`;
+  const set = async (v) => {
+    const x = await api("hotkey_set", v);
+    if (!x.error) toast(x.value ? "全局快捷键已改为 " + x.value : "已关闭全局快捷键", "ok");
+    renderHotkey(x.error || "");
+  };
+  const inp = $("#hkInput");
+  inp.onfocus = () => { inp.value = "请按新的组合键…"; };
+  inp.onblur = () => { inp.value = r.value; };
+  inp.onkeydown = (e) => {
+    if (e.key === "Tab") return;
+    e.preventDefault(); e.stopPropagation();
+    if (e.key === "Escape") return inp.blur();
+    const k = /^Key([A-Z])$/.exec(e.code) || /^Digit([0-9])$/.exec(e.code) || /^(F[0-9]+|Space)$/.exec(e.code);
+    if (!k) return;                                   // 还只按着 Ctrl、Alt 等
+    set([e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Win", k[1]].filter(Boolean).join("+"));
+  };
+  $("#hkReset").onclick = () => set(r.default);
+  $("#hkOff").onclick = () => set("");
 }
 
 // ---------- 文字识别组件（在线安装版：安装时没下载成的，在这里补） ----------
@@ -1667,6 +1766,8 @@ async function pollEvents() {
         if (S.page === "search" && !S.aiMode) after = () => doSearch(true);   // 先刷新统计，再刷新首页 / 结果
         if (S.page === "index") after = pageIndex;
       }
+    } else if (e.type === "focus_search") {
+      if (!$(".mask")) focusSearch();
     } else if (e.type === "update_available") {
       S.upd = await api("update_info"); renderUpdBadge();
       toastAction(`觅文有新版本 ${e.latest} 了`, "看看", showUpdateNotes);
@@ -1697,17 +1798,22 @@ async function pollEvents() {
 }
 
 // ================= 键盘 =================
+function focusSearch() { if (S.page !== "search") go("search"); $("#q").focus(); $("#q").select(); }
 document.addEventListener("keydown", (e) => {
   if ($(".mask")) return;
   const mod = e.metaKey || e.ctrlKey;
   const inInput = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
-  if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); if (S.page !== "search") go("search"); $("#q").focus(); $("#q").select(); return; }
+  if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); focusSearch(); return; }
   if (inInput) return;
   const v = S.views[S.page];
   if (!v) return;
   if (e.key === "ArrowDown") { e.preventDefault(); v.move(1); }
   else if (e.key === "ArrowUp") { e.preventDefault(); v.move(-1); }
-  else if (e.key === "Enter" && v.sel != null) { e.preventDefault(); v.openFile(v.sel, mod ? "reveal" : "open"); }
+  else if (mod && e.key.toLowerCase() === "c" && v.sel != null) {
+    if (e.shiftKey) { e.preventDefault(); v.copyPath(v.sel); }
+    else if (!String(getSelection())) { e.preventDefault(); v.openFile(v.sel, "copy"); }   // 选中了文字时，照常复制文字
+  }
+  else if (e.key === "Enter" && v.sel != null) { e.preventDefault(); v.openFile(v.sel, mod ? "reveal" : e.altKey && S.st.can_props ? "props" : "open"); }
   else if (e.key === " " && v.sel != null && S.isMac) { e.preventDefault(); v.openFile(v.sel, "quicklook"); }
   else if (e.key === "Escape" && S.page === "search") { $("#q").focus(); }
 });
@@ -1730,7 +1836,8 @@ async function boot() {
   else if (pg) go(pg);
   else go("search");
   setInterval(pollEvents, 500);
-  setInterval(() => { if (!S.st.busy && !stateBusy) refreshState(); }, 5000)   /* 上一次还没回来就不再叠加 */;
+  setInterval(() => { if (!document.hidden && !S.st.busy && !stateBusy) refreshState(); }, 5000)   /* 上一次还没回来就不再叠加；窗口收起来时不用刷新 */;
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { pollEvents(); if (!stateBusy) refreshState(); } });
 }
 
 if (window.WS_DEV) document.addEventListener("DOMContentLoaded", boot);

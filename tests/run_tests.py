@@ -308,6 +308,7 @@ def main():
     storage_tests(tmp)
     agent_tests(tmp)
     background_tests(tmp)
+    guard_tests(tmp)
     update_tests(tmp)
     smart_ocr_tests(tmp)
     feature_tests(tmp)
@@ -1132,7 +1133,7 @@ def update_tests(tmp):
     """在线更新：不连网，用假的 GitHub 回答来测。"""
     import hashlib, io, json as _json
     import updater
-    section("4h. 在线更新（检查 / 下载 / 校验）")
+    section("4i. 在线更新（检查 / 下载 / 校验）")
     check("版本号比较：1.10.0 比 1.9.2 新", updater.is_newer("v1.10.0", "1.9.2"))
     check("版本号比较：相同版本不算新", not updater.is_newer("v1.3.0", "1.3") and not updater.is_newer("v1.2.9", "1.3.0"))
     payload = b"MIWEN-INSTALLER" * 5000
@@ -1297,6 +1298,66 @@ def update_tests(tmp):
         updater._open = real_open
 
 
+def guard_tests(tmp):
+    """全局快捷键的写法、复制文件的数据格式、卡死记录。"""
+    import diag
+    import guard
+    import winui
+    section("4h. 快捷键 + 卡死记录")
+    check("快捷键：写法统一", winui.parse_hotkey(" alt + CTRL+f ")[0] == "Ctrl+Alt+F")
+    check("快捷键：修饰键和键码正确", winui.parse_hotkey("Ctrl+Alt+F")[1:] == (3, 0x46) and winui.parse_hotkey("Win+Shift+Space")[1:] == (12, 0x20))
+    check("快捷键：留空表示不用；F 键可以单独用", winui.parse_hotkey("") == ("", 0, 0) and winui.parse_hotkey("F9")[2] == 0x78)
+    bad = []
+    for t in ("F", "Shift+F", "Ctrl+Alt", "Ctrl+A+B", "Ctrl+Ctrl+A", "Ctrl+？"):
+        try:
+            winui.parse_hotkey(t)
+            bad.append(t)
+        except ValueError:
+            pass
+    check("快捷键：容易误触或写错的不接受", not bad, bad)
+    check("快捷键：默认值有效", winui.parse_hotkey(config.DEFAULTS["hotkey"])[0] == config.DEFAULTS["hotkey"])
+    d = winui.drop_data(["a", "b"])
+    check("复制文件：剪贴板数据格式", d[:4] == b"\x14\0\0\0" and d[16:20] == b"\x01\0\0\0" and d[20:].decode("utf-16-le") == "a\0b\0\0")
+
+    class Win:
+        native = None
+        _callbacks = {"a": None, "b": print, "c": None}
+
+        class events:
+            shown = threading.Event()
+
+    class B:
+        data_dir = os.path.join(tmp, "guard_data")
+    os.makedirs(os.path.join(B.data_dir, "logs"))
+    logged = []
+    real = diag.log.error
+    diag.log.error = lambda m, *a: logged.append(m % a if a else m)
+    try:
+        g = guard.Guard(Win(), B())
+        check("卡死记录：上次正常时不多记", not g.last_hang() and not logged)
+        with open(g.path, "w") as f:
+            f.write("Thread 1: stuck_at_line")
+        check("卡死记录：上次冻住的位置并入日志", g.last_hang() and "stuck_at_line" in logged[0])
+        g.start()
+        check("卡死记录：启动后清空旧记录", os.path.getsize(g.path) == 0)
+        check("卡死记录：能取到各线程的位置", "guard_tests" in g.dump())
+        g.prune()
+        check("清理窗口库积累的空记录", list(Win._callbacks) == ["b"])
+        check("源码运行时不自动重启", g.restart("测试") is False)
+        g.stop()
+    finally:
+        diag.log.error = real
+    # 整个程序冻住（占着全局锁不放）时也能留下记录
+    code = ("import sys, time, ctypes, threading; sys.path.insert(0, %r)\nimport guard\nguard.FROZEN = 1\nguard.STEP = 0.2\n"
+            "class W:\n  native = None\n  class events: shown = threading.Event()\nclass B: data_dir = %r\n"
+            "guard.IS_WIN = False\ng = guard.Guard(W(), B()); g.start(); W.events.shown.set(); time.sleep(0.6)\n"
+            "def frozen_here():\n  %s\nfrozen_here()\nimport os; os._exit(0)\n"
+            % (ROOT, B.data_dir, "ctypes.PyDLL('kernel32').Sleep(3000)" if os.name == "nt" else "ctypes.PyDLL(None).usleep(3000000)"))
+    subprocess.run([sys.executable, "-c", code], timeout=60)
+    with open(os.path.join(B.data_dir, "logs", "hang.log"), encoding="utf-8", errors="replace") as f:
+        check("卡死记录：整个程序冻住时也能记下位置", "frozen_here" in f.read())
+
+
 def background_tests(tmp):
     """关闭窗口 = 藏到后台；再次打开觅文 = 叫出已经在运行的那个。"""
     import background
@@ -1349,6 +1410,12 @@ def background_tests(tmp):
     fb.settings["run_in_background"] = True
     bg.quit()
     check("退出时真正关闭", bg.on_closing() is True and "destroy" in w.calls)
+    check("不在别的线程里改窗口属性（会整个卡死）", "on_top =" not in open(os.path.join(ROOT, "background.py"), encoding="utf-8").read().replace("self.win.on_top = True：", ""))
+    stuck = background.SingleInstance(bd)
+    with open(stuck.req_path, "w") as f:
+        f.write("1")
+    threading.Timer(0.5, lambda: os.path.exists(stuck.req_path) and os.remove(stuck.req_path)).start()
+    check("已有的觅文有反应时不打扰", stuck.replace_stuck(wait=5) is False)
     check("默认开启后台运行", config.DEFAULTS["run_in_background"] is True)
     old, new = os.path.join(tmp, "改名", "WenSuo"), os.path.join(tmp, "改名", "MiWen")
     os.makedirs(old)
@@ -2227,6 +2294,17 @@ def gui_tests(tmp, fx, url):
         if shown and any(e["type"] == "live" for e in events):
             break
         time.sleep(0.2)
+    copied = []
+    import winui
+    real_copy, winui.copy_files = winui.copy_files, copied.extend
+    try:
+        row = api("search", {"q": "实时监控测试丁"})["rows"][0]
+        r1 = api("open", row["id"], "copy")
+        check("界面：复制文件", r1.get("ok") and len(copied) == 1 and os.path.exists(copied[0]), r1)
+    finally:
+        winui.copy_files = real_copy
+    check("界面：没有桌面窗口时不能看属性、不能设快捷键",
+          "error" in api("open", row["id"], "props") and "error" in api("hotkey_set", "Ctrl+Alt+F") and not api("hotkey_info")["supported"])
     check("界面：推送实时更新事件", any(e["type"] == "live" for e in events))
     check("界面：整理中心显示最近变化", any("实时新建.txt" in x["paths"] for x in api("activity_list")))
     os.remove(p)

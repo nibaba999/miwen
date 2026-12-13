@@ -32,6 +32,7 @@ DEFAULTS = {
     "auto_check_update": True,   # 每天启动后到 GitHub 看一次有没有新版本（只看，不自动安装）
     "update_last_check": 0,      # 上次自动检查的时间
     "run_in_background": True,   # 关闭窗口后在后台继续运行（Windows 托盘 / Mac 程序坞），实时监控不中断
+    "hotkey": "Ctrl+Alt+F",      # 全局快捷键：在任何软件里按一下就叫出觅文（只在 Windows 上），空 = 不用
     "bg_hint_shown": False,      # 已经提示过“还在后台运行”
     "realtime_watch": True,      # 实时监控文件变化（新建、修改、删除、改名后几秒内更新索引）
     "ai_providers": [],          # AI 模型列表，见 providers.py

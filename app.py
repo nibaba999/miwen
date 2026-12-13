@@ -34,7 +34,8 @@ def main():
     inst = background.SingleInstance(config.data_dir())
     if not inst.acquire():
         inst.ask_other_to_show()                    # 觅文已经在运行（可能在后台）：把它的窗口叫出来
-        return
+        if not inst.replace_stuck():                # 它卡死了：问用户要不要结束它，重新打开
+            return
     import backend
     import webview
     b = backend.Backend()
@@ -52,6 +53,11 @@ def main():
     bg.install()                                    # 关闭窗口 = 藏到后台（设置里可关）
     inst.watch(bg.show)
     b.background = bg
+    import guard
+    g = guard.Guard(win, b, inst)                   # 卡死时记下原因，能恢复的自动恢复
+    win.events.closed += g.stop
+    win.events.loaded += g.on_loaded
+    g.start()
     if os.environ.get("MIWEN_SELFCHECK"):          # 打包后自检：打印页面地址和加载情况
         import threading
         import time

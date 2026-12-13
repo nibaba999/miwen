@@ -31,6 +31,7 @@ import quota
 import watcher as W
 from db import DB, Cancelled, snippet
 import indexer
+import winui
 from indexer import Indexer, parse_exts
 
 IS_MAC = sys.platform == "darwin"
@@ -179,6 +180,9 @@ class Backend:
         self.watcher = None
         self.wdb = None
         self.window = None                       # 桌面窗口（用于选择文件夹等对话框）
+        self.background = None                   # 后台运行、全局快捷键（见 background.py）
+        self.last_poll = 0                       # 网页上次来取事件的时间，用来判断网页有没有卡住（见 guard.py）
+        self.dialog = False                      # 正开着“选择文件夹 / 保存”对话框
         self._basket_path = os.path.join(self.data_dir, "basket.json")
         self.basket = self._load_basket()
         self._auto_timer = None
@@ -200,6 +204,7 @@ class Backend:
         self.events.append(data)
 
     def poll(self):
+        self.last_poll = time.monotonic()
         out = []
         while self.events:
             out.append(self.events.popleft())
@@ -239,7 +244,7 @@ class Backend:
             "vision": extractors.vision_available(),
             "sysocr": {"ok": sysocr.available(), "name": sysocr.name(), "why": sysocr.why_unavailable()},
             "components": components.status(),
-            "has_window": self.window is not None, "sep": os.sep,
+            "has_window": self.window is not None, "sep": os.sep, "can_props": IS_WIN and self.window is not None,
             "desktop": os.path.join(os.path.expanduser("~"), "Desktop"), "start": self.start_page,
         }
 
@@ -420,7 +425,14 @@ class Backend:
             return {"error": "该文件已不在索引中"}
         if not os.path.exists(r["path"]):
             return {"error": "文件不存在（可能已被移动或删除，或所在 U 盘 / 网络盘未连接）"}
-        {"open": open_path, "reveal": reveal_path, "quicklook": quick_look}[how](r["path"])
+        if how == "props":
+            if not IS_WIN or self.window is None:
+                return {"error": "这里不能查看属性"}
+            winui.show_properties(self.window.native, r["path"])
+        elif how == "copy":
+            winui.copy_files([r["path"]])
+        else:
+            {"open": open_path, "reveal": reveal_path, "quicklook": quick_look}[how](r["path"])
         return {"ok": True}
 
     def set_user(self, fid, alias, remark, review=None):
@@ -860,19 +872,49 @@ class Backend:
         if self.window is None:
             return {"path": None}
         import webview
-        res = self.window.create_file_dialog(webview.FileDialog.FOLDER)
+        self.dialog = True
+        try:
+            res = self.window.create_file_dialog(webview.FileDialog.FOLDER)
+        finally:
+            self.dialog = False
         return {"path": (res[0] if isinstance(res, (list, tuple)) else res) if res else None}
 
     def pick_save(self, name):
         if self.window is None:
             return {"path": None}
         import webview
-        res = self.window.create_file_dialog(webview.FileDialog.SAVE, save_filename=name,
-                                             file_types=("Excel 表格 (*.xlsx)",))
+        self.dialog = True
+        try:
+            res = self.window.create_file_dialog(webview.FileDialog.SAVE, save_filename=name,
+                                                 file_types=("Excel 表格 (*.xlsx)",))
+        finally:
+            self.dialog = False
         p = (res[0] if isinstance(res, (list, tuple)) else res) if res else None
         if p and not p.lower().endswith(".xlsx"):
             p += ".xlsx"
         return {"path": p}
+
+    # ================= 全局快捷键 =================
+    def hotkey_info(self):
+        hk = self.background.hotkey if self.background else None
+        return {"supported": hk is not None, "value": self.settings.get("hotkey", ""),
+                "default": config.DEFAULTS["hotkey"], "error": hk.error if hk else ""}
+
+    def hotkey_set(self, text):
+        """换全局快捷键，马上生效；空 = 不用。被占用时保持原来的。"""
+        try:
+            name = winui.parse_hotkey(text)[0]
+        except ValueError as e:
+            return {"error": str(e)}
+        hk = self.background.hotkey if self.background else None
+        if hk is None:
+            return {"error": "这台电脑不支持全局快捷键"}
+        err = hk.set(name)
+        if err:
+            return {"error": err}
+        self.settings["hotkey"] = name
+        config.save(self.settings)
+        return {"ok": True, "value": name}
 
     # ================= 设置 =================
     def settings_get(self):
@@ -882,7 +924,7 @@ class Backend:
 
     def settings_save(self, new):
         old = copy.deepcopy(self.settings)
-        allowed = set(config.DEFAULTS) - {"roots", "index_dir", "update_last_check", "bg_hint_shown"}   # 索引位置只能用“搬移”改
+        allowed = set(config.DEFAULTS) - {"roots", "index_dir", "update_last_check", "bg_hint_shown", "hotkey"}   # 索引位置只能用“搬移”改
         for k, v in (new or {}).items():
             if k in allowed:
                 self.settings[k] = v
@@ -1247,7 +1289,7 @@ class Bridge:
         "ai_plan", "ai_run", "review_list", "roots_info", "roots_set", "roots_add", "roots_remove",
         "pick_folder", "pick_save", "settings_get", "settings_save", "provider_new", "provider_test",
         "usage_summary", "index_storage", "index_compact", "index_move",
-        "agent_info", "agent_save_skill", "agent_clear_log",
+        "hotkey_info", "hotkey_set", "agent_info", "agent_save_skill", "agent_clear_log",
     }
 
     def __init__(self, backend):

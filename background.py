@@ -23,6 +23,7 @@ class SingleInstance:
         self.dir = data_dir
         self.lock_path = os.path.join(data_dir, "instance.lock")
         self.req_path = os.path.join(data_dir, "show.request")
+        self.pid_path = os.path.join(data_dir, "instance.pid")
         self._fh = None
 
     def acquire(self):
@@ -38,11 +39,51 @@ class SingleInstance:
                 import fcntl
                 fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             self._fh = fh
-            return True
         except OSError:
             return False
         except Exception:
             return True             # 加锁这件事本身出问题时，照常启动
+        try:                        # 记下进程号：万一卡死，再次打开觅文时可以结束它
+            with open(self.pid_path, "w") as f:
+                f.write(str(os.getpid()))
+        except OSError:
+            pass
+        return True
+
+    def release(self):
+        """放开锁（自动重新打开觅文之前用）。"""
+        if self._fh:
+            self._fh.close()
+            self._fh = None
+
+    def replace_stuck(self, wait=12):
+        """已有的觅文一直没理会“请显示窗口”：问用户要不要结束它。结束并接手成功返回 True。（只在 Windows 上）"""
+        t0 = time.time()
+        while time.time() - t0 < wait:
+            if not os.path.exists(self.req_path):
+                return False        # 它有反应，窗口会自己出来
+            time.sleep(0.3)
+        if not IS_WIN:
+            return False
+        import winui
+        try:
+            with open(self.pid_path) as f:
+                pid = int(f.read())
+        except (OSError, ValueError):
+            return False
+        if not winui.ask_restart():
+            return False
+        if os.path.exists(self.req_path) and not winui.kill_same_program(pid):
+            return False
+        for _ in range(20):
+            if self.acquire():
+                try:
+                    os.remove(self.req_path)
+                except OSError:
+                    pass
+                return True
+            time.sleep(0.25)
+        return False
 
     def ask_other_to_show(self):
         try:
@@ -74,6 +115,7 @@ class Background:
         self.quitting = False
         self.hidden = False
         self.tray = None
+        self.hotkey = None
 
     # ---- 是否可用：Windows 要有托盘组件；Mac 靠程序坞 ----
     @staticmethod
@@ -117,17 +159,34 @@ class Background:
 
     def show(self):
         self.hidden = False
+        form = getattr(self.win, "native", None)
         try:
-            self.win.show()
-            self.win.restore()
-        except Exception:
-            pass
-        if IS_WIN:
-            try:                    # 把窗口提到最前面
-                self.win.on_top = True
-                self.win.on_top = False
-            except Exception:
-                pass
+            if IS_WIN and form is not None:
+                import winui
+                winui.bring_front(form)     # 不要改成 self.win.on_top = True：从别的线程改属性会让整个程序卡死，见 winui.py
+            else:
+                self.win.show()
+                self.win.restore()
+        except Exception as e:
+            import diag
+            diag.error("显示窗口出错", e)
+
+    def toggle(self):
+        """按全局快捷键：窗口不在最前面就叫出来并把光标放进搜索框；已经在最前面就收起来。"""
+        import winui
+        form = self.win.native
+        if form is None:
+            return
+        h = winui.hwnd_of(form)
+        if not self.hidden and winui.is_front(h):
+            if self.enabled():
+                self.hidden = True
+                winui.on_ui(form, lambda: form.Hide())
+            else:
+                winui.on_ui(form, lambda: winui.user32.ShowWindow(h, 6))     # 最小化
+            return
+        self.b.emit("focus_search")
+        self.show()
 
     def quit(self):
         self.quitting = True
@@ -153,6 +212,15 @@ class Background:
         self.win.events.closing += self.on_closing
         if IS_WIN:
             self._start_tray()
+            import winui
+            self.hotkey = winui.HotKey(self.toggle)
+            try:
+                err = self.hotkey.set(self.b.settings.get("hotkey", ""))
+            except ValueError as e:
+                err = self.hotkey.error = str(e)
+            if err:
+                import diag
+                diag.log.warning("全局快捷键没有启用：%s", err)
         elif IS_MAC:
             self._mac_delegate()
 

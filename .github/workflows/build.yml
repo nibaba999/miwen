@@ -65,6 +65,12 @@ jobs:
         timeout-minutes: 5
         run: python tests/sysocr_check.py
 
+      # 用真实窗口反复收起、唤出几百次，确认不会卡死；顺便检查全局快捷键、复制文件、卡死记录
+      - name: 窗口检查（Windows）
+        if: runner.os == 'Windows'
+        timeout-minutes: 15
+        run: python tests/win_window_check.py
+
       - name: 编译（Windows）
         if: runner.os == 'Windows'
         run: >
