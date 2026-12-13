@@ -57,7 +57,7 @@
 | 🔌 | **接入 AI 助手** | Claude Code、Codex、WorkBuddy、DeepSeek Harness 等可以通过 MCP / 命令行只读查询，默认关闭 |
 | 🔒 | **只读不改** | 从不移动、改名、修改、删除你的任何文件，“输出”永远是复制 |
 
-**认得的格式**：Word（docx / doc / wps / rtf）· Excel（xlsx / xls / et / csv）· PPT · PDF（含扫描版）· 图片（jpg / png / bmp / tif / webp）· WPS / LibreOffice 开放文档 · 网页 · 字幕和歌词 · Markdown · JSON / XML / YAML · 各种代码文件……其他任何文件都能按名字搜到。
+**认得的格式**：Word（docx / doc / wps / rtf）· Excel（xlsx / xls / et / csv）· PPT · PDF（含扫描版）· OFD· 图片（jpg / png / bmp / tif / webp）· WPS / LibreOffice 开放文档 · 网页 · 字幕和歌词 · Markdown · JSON / XML / YAML · 各种代码文件……其他任何文件都能按名字搜到。
 
 > 💡 扩展名被改错了（比如旧版 doc 改成了 .docx）、文件结构有点小毛病（某些编辑器另存的 pptx），觅文也会想办法把字读出来。
 

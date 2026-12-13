@@ -135,7 +135,7 @@ def child(mode, tmp):
             got = subprocess.run(["powershell", "-NoProfile", "-Command",
                                   "[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-Clipboard -Format FileDropList).FullName"],
                                  capture_output=True, timeout=60).stdout.decode("utf-8", "replace").strip()
-            say("复制文件到剪贴板", os.path.normcase(got) == os.path.normcase(p), got)
+            say("复制文件到剪贴板", os.path.exists(got) and os.path.samefile(got, p), got)
             winui.show_properties(form, p)
             # 属性窗口的标题是“文件名 属性”
             time.sleep(3)

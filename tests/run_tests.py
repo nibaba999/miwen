@@ -1291,7 +1291,7 @@ def update_tests(tmp):
             check("下载完成后通知界面", "update_ready" in evs)
             check("设置里能关掉自动检查", "auto_check_update" in config.DEFAULTS)
             sh = updater.mac_script(123, "/tmp/a b/MiWen.dmg", "/Applications/文索.app", "/tmp/u.log")
-            ok = subprocess.run(["bash", "-n"], input=sh.encode(), capture_output=True).returncode == 0 if shutil.which("bash") else True
+            ok = subprocess.run(["bash", "-n"], input=sh.encode(), capture_output=True).returncode == 0 if shutil.which("bash") and sys.platform != "win32" else True
             check("Mac 更新脚本：路径带空格也安全，语法正确", ok and "'/tmp/a b/MiWen.dmg'" in sh and "PID=123;" in sh)
         finally:
             updater.asset_suffix = old_suffix
