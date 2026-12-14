@@ -310,6 +310,7 @@ def main():
     background_tests(tmp)
     guard_tests(tmp)
     gap_tests(tmp)
+    preview_tests(tmp)
     variant_tests(tmp)
     review_tests(tmp)
     update_tests(tmp)
@@ -1461,6 +1462,64 @@ def gap_tests(tmp):
     db.close()
 
 
+def preview_tests(tmp):
+    """右侧预览的缩略图、读取失败的完整列表。"""
+    import backend
+    from PIL import Image
+    section("4m. 缩略图和读取失败列表")
+    d = os.path.join(tmp, "预览")
+    os.makedirs(d)
+
+    def size_of(data):
+        import base64
+        import io
+        return Image.open(io.BytesIO(base64.b64decode(data.split(",")[1])))
+    p = os.path.join(d, "竖拍.jpg")
+    ex = Image.Exif()
+    ex[0x0112] = 6
+    Image.effect_noise((4000, 3000), 40).convert("RGB").save(p, exif=ex)
+    t0 = time.perf_counter()
+    a = backend.thumbnail(p, "图片")
+    t1 = time.perf_counter()
+    b = backend.thumbnail(p, "图片")
+    t2 = time.perf_counter()
+    w, h = size_of(a).size
+    check("手机竖拍的照片按方向摆正", h > w and h <= 420, (w, h))
+    check("看过的缩略图直接从内存取", a == b and t2 - t1 < 0.01, "首次 %.0f 毫秒，再次 %.1f 毫秒" % ((t1 - t0) * 1000, (t2 - t1) * 1000))
+    Image.new("RGB", (300, 200), "red").save(p)
+    check("文件改了就重新生成", backend.thumbnail(p, "图片") != a)
+    q = os.path.join(d, "透明.png")
+    Image.new("RGBA", (300, 200), (0, 0, 0, 0)).save(q)
+    check("透明图片垫白底", size_of(backend.thumbnail(q, "图片")).getpixel((5, 5)) == (255, 255, 255))
+    for i in range(backend.THUMB_KEEP + 5):
+        backend._thumbs[("x", i)] = ""
+    Image.new("RGB", (30, 20)).save(q)
+    backend.thumbnail(q, "图片")
+    check("内存里的缩略图有上限", len(backend._thumbs) == backend.THUMB_KEEP)
+    backend._thumbs.clear()
+    z = os.path.join(d, "有首页图.pptx")
+    with zipfile.ZipFile(z, "w") as f:
+        import io
+        buf = io.BytesIO()
+        Image.new("RGB", (256, 192), "blue").save(buf, "JPEG")
+        f.writestr("docProps/thumbnail.jpeg", buf.getvalue())
+    check("PPT 用自带的首页图；Word 没有缩略图", backend.thumbnail(z, "演示").startswith("data:image") and backend.thumbnail("a.docx", "文档") == "")
+
+    be = backend.Backend(d)
+    notes = ["Workbook is encrypted", "File is not a zip file", "Can't find workbook in OLE2 compound document", "说不清"]
+    for i in range(80):
+        be.db.upsert("/虚构/%02d.xls" % i, 1, i, "表格", "error", None, "", "读取失败：" + notes[i % 4], 0)
+    be.db.upsert("/虚构/好的.xls", 1, 1, "表格", "text", None, "内容", "", 0)
+    be.db.commit()
+    r = be.error_list()
+    check("读取失败列出全部，不止 50 个", r["total"] == 80 and len(r["rows"]) == 80, r["total"])
+    check("原因归类", dict(map(tuple, r["reasons"])) == {"有密码或已加密": 40, "文件损坏或格式不对": 20, "其他原因": 20}, r["reasons"])
+    r = be.error_list("有密码或已加密")
+    check("按原因筛选", len(r["rows"]) == 40 and all(x["status"] == "有密码或已加密" for x in r["rows"]))
+    be.db.close()
+    be.sdb.close()
+
+
 def variant_tests(tmp):
     """同一个词的不同写法。"""
     import textnorm as T
@@ -2340,7 +2399,7 @@ def gui_tests(tmp, fx, url):
     fid = r["rows"][0]["id"]
     dt = api("detail", fid, r["terms"])
     check("界面：详情显示识别出的文字", "王建国" in dt["text"] and "OCR" in dt["method"], dt.get("method"))
-    check("界面：详情图片缩略图", dt["thumb"].startswith("data:image"))
+    check("界面：详情先返回文字，图片缩略图另外取", dt["has_thumb"] and "thumb" not in dt and api("thumb", fid)["thumb"].startswith("data:image"))
     for how in ("open", "reveal", "quicklook"):
         api("open", fid, how)
     check("界面：打开 / 所在位置 / 快速查看", [o[0] for o in opened] == ["open", "reveal", "ql"], opened)
@@ -2352,7 +2411,7 @@ def gui_tests(tmp, fx, url):
     check("界面：反向排序", [x["size"] for x in r2["rows"]] == sorted(sizes))
     r = api("search", {"q": "扫描"})
     pdf = [x for x in r["rows"] if x["ext"] == "pdf"]
-    check("界面：PDF 缩略图", pdf and api("detail", pdf[0]["id"])["thumb"].startswith("data:image"))
+    check("界面：PDF 缩略图", pdf and api("thumb", pdf[0]["id"])["thumb"].startswith("data:image"))
     r = api("search", {"q": "会议", "kind": "文件夹"})
     check("界面：文件夹详情列出内容", r["rows"] and "培训.pptx" in api("detail", r["rows"][0]["id"])["text"])
     check("界面：语法错误提示", "语法" in api("search", {"q": "size:abc"}).get("error", ""))

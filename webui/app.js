@@ -42,13 +42,128 @@ async function copyText(t) {
   toast("已复制：" + (t.length > 60 ? t.slice(0, 60) + "…" : t), "ok");
 }
 
+// ================= 动效与加载 =================
+/* 先播放离开的动画，再移除 */
+function leave(el, ms = 170) {
+  if (!el || el.classList.contains("leaving")) return;
+  el.classList.add("leaving");
+  $$("[id]", el).forEach((x) => x.removeAttribute("id"));       // 正在离开的弹窗不再占用编号
+  setTimeout(() => el.remove(), ms);
+}
+
+/* 只改变化的部分：每秒刷新的进度不会打断动画，也不会把滚动条弹回顶部 */
+function morph(el, html) {
+  const t = document.createElement("div");
+  t.innerHTML = html;
+  morphKids(el, t);
+}
+function morphKids(a, b) {
+  const x = Array.from(a.childNodes), y = Array.from(b.childNodes);
+  y.forEach((n, i) => {
+    const o = x[i];
+    if (!o) a.appendChild(n);
+    else if (o.nodeName !== n.nodeName) o.replaceWith(n);
+    else if (n.nodeType !== 1) { if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue; }
+    else {
+      for (const k of Array.from(o.attributes)) if (!n.hasAttribute(k.name)) o.removeAttribute(k.name);
+      for (const k of Array.from(n.attributes)) if (o.getAttribute(k.name) !== k.value) o.setAttribute(k.name, k.value);
+      morphKids(o, n);
+    }
+  });
+  x.slice(y.length).forEach((n) => n.remove());
+}
+
+const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/* 数字滚动到新的值 */
+function countTo(el, to) {
+  to = Number(to || 0);
+  const from = Number(el.dataset.n || 0);
+  el.dataset.n = to;
+  el.textContent = fmtNum(to);
+  if (from === to || calm() || document.hidden) return;
+  const t0 = performance.now(), ms = 600;
+  const step = (t) => {
+    if (Number(el.dataset.n) !== to) return;                    // 又有新的值了
+    const p = Math.min(1, Math.max(0, (t - t0) / ms));
+    el.textContent = fmtNum(Math.round(from + (to - from) * (1 - Math.pow(1 - p, 3))));
+    if (p < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+const skelRows = (n) => `<div class="skels" aria-hidden="true">${`<div class="skel-row"><i class="sk sq"></i><div><i class="sk" style="width:46%"></i><i class="sk s" style="width:72%"></i></div></div>`.repeat(n)}</div>`;
+const pageSkel = () => `<div class="page-head" aria-hidden="true"><i class="sk" style="width:140px;height:22px"></i><i class="sk s" style="width:60%;margin-top:12px"></i></div>
+  <div class="page-body"><div class="stack">${`<div class="card"><div class="card-b">${skelRows(3)}</div></div>`.repeat(2)}</div></div>`;
+
+/* 缩略图：文字先显示，图随后淡入；看过的和可能要看的提前备好 */
+const Thumbs = {
+  cache: new Map(), wait: new Map(), line: [], busy: 0, next: [], running: 0,
+  can: (r) => r.has_thumb || ["图片", "PDF"].includes(r.kind) || /^(pptx|pptm|ppsx|potx)$/i.test(r.ext || ""),
+  key: (r, small) => [r.id, r.mtime, r.size, small ? "s" : ""].join("|"),
+  peek(r, small) { return this.cache.get(this.key(r, small)); },
+  get(r, small) {
+    const k = this.key(r, small);
+    if (this.cache.has(k)) return Promise.resolve(this.cache.get(k));
+    if (this.wait.has(k)) return this.wait.get(k);
+    const p = Promise.resolve(api("thumb", r.id, !!small)).then((x) => (x && x.thumb) || "", () => "").then((v) => {
+      this.wait.delete(k);
+      this.cache.set(k, v);
+      if (this.cache.size > 240) this.cache.delete(this.cache.keys().next().value);
+      return v;
+    });
+    this.wait.set(k, p);
+    return p;
+  },
+  /* 一次要很多张时排队，同时最多 4 张 */
+  queued(r, small) {
+    return new Promise((done) => {
+      const run = () => { this.busy++; this.get(r, small).then((v) => { this.busy--; done(v); if (this.line.length) this.line.shift()(); }); };
+      if (this.busy < 4) run(); else this.line.push(run);
+    });
+  },
+  /* 提前准备：新的一批会顶掉还没开始的旧的，不和你正在看的抢 */
+  ahead(rows) {
+    this.next = rows.filter((r) => r && this.can(r) && !this.cache.has(this.key(r)));
+    const go1 = () => {
+      const r = this.next.shift();
+      if (!r) return;
+      this.running++;
+      this.get(r).then(() => { this.running--; go1(); });
+    };
+    while (this.running < 2 && this.next.length) go1();
+  },
+};
+
+/* 预览区：有图先占好位置；没有图的文件，用读到的文字排成一小页 */
+function previewHtml(d) {
+  if (Thumbs.can(d)) {
+    const c = Thumbs.peek(d);
+    if (c) return `<div class="pv"><img src="${c}" alt=""></div>`;
+    if (c === undefined && d.exists !== false) return `<div class="pv wait">${kindIcon(d)}</div>`;
+  }
+  return paperHtml(d);
+}
+function paperHtml(d) {
+  const lines = String(d.text || "").slice(0, 3000).split("\n").map((x) => x.trim()).filter((x) => x && !/^【第\d+页/.test(x));
+  if (d.kind === "文件夹" || !lines.length) return `<div class="pv none">${kindIcon(d)}<span>${esc(d.kind || "")}</span></div>`;
+  if (d.kind === "表格") {
+    const rows = lines.map((x) => x.split(" | ")).filter((x) => x.length > 1).slice(0, 8);
+    if (rows.length > 1) {
+      const n = Math.min(5, Math.max(...rows.map((x) => x.length)));
+      return `<div class="pv paper"><table>${rows.map((x) => `<tr>${Array.from({ length: n }, (_, i) => `<td>${esc((x[i] || "").slice(0, 24))}</td>`).join("")}</tr>`).join("")}</table></div>`;
+    }
+  }
+  return `<div class="pv paper"><div class="pg"><b>${esc(lines[0].slice(0, 60))}</b>${lines.slice(1, 12).map((x) => `<p>${esc(x.slice(0, 120))}</p>`).join("")}</div></div>`;
+}
+
 // ================= 提示与弹窗 =================
 function toast(msg, type = "info", ms = 2600) {
   const el = document.createElement("div");
   el.className = "toast " + type;
   el.innerHTML = icon(type === "ok" ? "ok" : type === "err" ? "alert" : "info") + `<span>${esc(msg)}</span>`;
   $("#toasts").appendChild(el);
-  setTimeout(() => el.remove(), ms);
+  setTimeout(() => leave(el), ms);
 }
 
 function toastAction(msg, label, fn, ms = 12000) {
@@ -56,10 +171,10 @@ function toastAction(msg, label, fn, ms = 12000) {
   el.className = "toast info act";
   el.innerHTML = icon("info") + `<span>${esc(msg)}</span><button class="btn sm primary">${esc(label)}</button><button class="btn sm ghost icon" title="关闭">${icon("x")}</button>`;
   const [go1, x] = $$("button", el);
-  go1.onclick = () => { el.remove(); fn(); };
-  x.onclick = () => el.remove();
+  go1.onclick = () => { leave(el); fn(); };
+  x.onclick = () => leave(el);
   $("#toasts").appendChild(el);
-  setTimeout(() => el.remove(), ms);
+  setTimeout(() => leave(el), ms);
 }
 
 function modal({ title, body = "", buttons = [{ text: "知道了", cls: "primary", value: true }], wide = false, onMount }) {
@@ -71,7 +186,7 @@ function modal({ title, body = "", buttons = [{ text: "知道了", cls: "primary
       <div class="mb">${body}</div>
       <div class="mf">${buttons.map((b, i) => `<button class="btn ${b.cls || ""}" data-i="${i}">${esc(b.text)}</button>`).join("")}</div></div>`;
     document.body.appendChild(m);
-    const close = (v) => { m.remove(); document.removeEventListener("keydown", onKey, true); resolve(v); };
+    const close = (v) => { leave(m); document.removeEventListener("keydown", onKey, true); resolve(v); };
     const onKey = (e) => {
       if (e.key === "Escape") { e.stopPropagation(); close(null); }
     };
@@ -161,12 +276,15 @@ class ListView {
   constructor(root, o = {}) {
     this.o = o;
     this.rows = []; this.terms = []; this.sel = null; this.shown = 0; this.detailId = null;
-    root.innerHTML = `<div class="split"><div class="results"><div class="res-head"></div><div class="res-list"></div></div>
-      <div class="detail hidden"><div class="scroll"></div></div></div>`;
+    root.innerHTML = `<div class="split"><div class="results"><div class="res-head"></div><div class="res-list">${o.loading ? skelRows(7) : ""}</div></div>
+      ${o.detail ? "" : `<div class="detail hidden"><div class="scroll"></div></div>`}</div>`;
     this.root = root;
     this.head = $(".res-head", root);
     this.list = $(".res-list", root);
-    this.detail = $(".detail", root);
+    this.detail = o.detail || $(".detail", root);              // 预览可以放在列表外面（首页）
+    const hover = debounce((id) => { const r = this.rows.find((x) => x.id === id); if (r) Thumbs.ahead([r]); }, 70);
+    this.list.addEventListener("mouseover", (e) => { const it = e.target.closest(".item"); if (it) hover(+it.dataset.id); });
+    this.prefetch = debounce(() => Thumbs.ahead(this.rows.slice(0, 8)), 350);
     this.list.addEventListener("scroll", () => {
       if (this.list.scrollTop + this.list.clientHeight > this.list.scrollHeight - 300) this.renderMore();
     });
@@ -182,16 +300,20 @@ class ListView {
       this.select(+it.dataset.id, false);
       this.menu(+it.dataset.id, e.clientX, e.clientY);
     });
-    this.loadDetail = debounce((id) => this._loadDetail(id), 60);
+    this.loadDetail = debounce((id) => this._loadDetail(id), 25);
   }
 
   setHead(html) { this.head.innerHTML = html; }
 
   setRows(rows, terms = [], keepSel = false) {
-    const prev = this.sel;
+    const prev = this.sel, top = keepSel ? this.list.scrollTop : 0;
+    this.list.classList.toggle("fresh", !this.rows.length && !keepSel);      // 只在第一次出结果时依次浮现；边打字边搜时不闪
     this.rows = rows || []; this.terms = terms || [];
     this.list.innerHTML = ""; this.shown = 0;
     this.renderMore();
+    while (top && this.list.scrollHeight < top + this.list.clientHeight && this.shown < this.rows.length) this.renderMore();
+    this.list.scrollTop = top;
+    this.prefetch();
     const still = keepSel && prev != null && this.rows.some((r) => r.id === prev);
     if (still) this.select(prev, false, true);
     else { this.sel = null; this.hideDetail(); }
@@ -250,7 +372,11 @@ class ListView {
     $$(".item.sel", this.list).forEach((x) => x.classList.remove("sel"));
     const el = $(`.item[data-id="${id}"]`, this.list);
     if (el) { el.classList.add("sel"); if (scroll) el.scrollIntoView({ block: "nearest" }); }
-    if (!this.o.noDetail) this.loadDetail(id, keepDetailScroll);
+    if (this.o.noDetail) return;
+    this.loadDetail(id, keepDetailScroll);
+    if (this.detailId !== id) this.waitDetail(id);
+    const i = this.rows.findIndex((r) => r.id === id);
+    if (i >= 0) { const r = this.rows; setTimeout(() => { if (this.sel === id) Thumbs.ahead([r[i + 1], r[i - 1], r[i + 2]]); }, 250); }
   }
 
   move(d) {
@@ -304,6 +430,26 @@ class ListView {
     refreshState();
   }
 
+  /* 内容稍慢时先显示文件名和骨架，不让右边空等 */
+  waitDetail(id) {
+    clearTimeout(this.waitT);
+    this.waitT = setTimeout(() => {
+      const r = this.rows.find((x) => x.id === id);
+      if (this.sel !== id || this.detailId === id || !r) return;
+      this.showDetail();
+      this.detailId = null;
+      $(".scroll", this.detail).innerHTML = `<div class="pv wait">${kindIcon(r)}</div><h2>${esc(r.title)}</h2><div class="path"><span>${esc(r.path)}</span></div>
+        <div class="skels" style="margin-top:18px">${[92, 80, 88, 60].map((w) => `<i class="sk s" style="width:${w}%"></i>`).join("")}</div>`;
+    }, 110);
+  }
+
+  showDetail() {
+    if (!this.detail.classList.contains("hidden")) return;
+    this.detail.classList.remove("hidden");
+    const el = this.sel != null && $(`.item[data-id="${this.sel}"]`, this.list);
+    if (el) el.scrollIntoView({ block: "nearest" });
+  }
+
   hideDetail() { this.detail.classList.add("hidden"); this.detailId = null; }
 
   async _loadDetail(id, keepScroll = false) {
@@ -314,10 +460,18 @@ class ListView {
     if (row) d.reason = row.reason;
     const sc = $(".scroll", this.detail);
     const top = sc.scrollTop;
+    const other = this.detailId !== id;
     this.detailId = id;
-    this.detail.classList.remove("hidden");
+    this.showDetail();
     sc.innerHTML = this.detailHtml(d);
+    if (other) { sc.classList.remove("swap"); void sc.offsetWidth; sc.classList.add("swap"); }
     this.bindDetail(d);
+    const pv = $(".pv.wait", sc);
+    if (pv) Thumbs.get(d).then((v) => {
+      if (!pv.isConnected) return;
+      if (v) { pv.className = "pv in"; pv.innerHTML = `<img src="${v}" alt="">`; }
+      else pv.outerHTML = paperHtml(d);
+    });
     if (keepScroll) sc.scrollTop = top;
     else {
       sc.scrollTop = 0;
@@ -350,7 +504,7 @@ class ListView {
     const quick = S.isMac ? `<button class="btn" data-d="quicklook" title="快速查看（空格）">${icon("eye", "s")}快速查看</button>` : "";
     const basket = d.kind !== "文件夹" ? `<button class="btn ${d.in_basket ? "in-basket" : ""}" data-d="basket">${icon(d.in_basket ? "check" : "basket", "s")}${d.in_basket ? "已在材料篮" : "加入材料篮"}</button>` : "";
     const aiBtn = d.kind !== "文件夹" && d.text ? `<button class="btn" data-d="ai" title="让 AI 修正识别错字、判断类型和人员、生成标题">${icon("spark", "s")}AI 整理</button>` : "";
-    return `${d.thumb ? `<div class="thumb"><img src="${d.thumb}" alt=""></div>` : ""}
+    return `${previewHtml(d)}
       <h2 class="selectable">${hl(d.title, this.terms)}</h2>${d.renamed ? `<div class="orig">原文件名：${esc(d.name)}</div>` : ""}
       <div class="path" data-d="copy" title="点击复制完整路径">${icon("copy", "s")}<span>${esc(d.path)}</span></div>
       ${!d.exists ? `<div class="notice warn" style="margin-top:10px">${icon("alert", "s")}<div>文件当前找不到（可能已移动，或所在 U 盘 / 网络盘未连接）。</div></div>` : ""}
@@ -444,9 +598,27 @@ function go(page, opt = {}) {
   S.page = page;
   if (S.ixTimer) { clearInterval(S.ixTimer); S.ixTimer = null; }
   $$("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.page === page));
-  $$(".page").forEach((p) => p.classList.toggle("on", p.id === "page-" + page));
+  moveNav();
+  const el = $("#page-" + page), same = el.classList.contains("on");
+  $$(".page").forEach((p) => p.classList.toggle("on", p === el));
+  if (!el.innerHTML.trim() && page !== "search") el.innerHTML = pageSkel();
+  if (!same) {
+    $$(".page.enter").forEach((p) => p.classList.remove("enter"));
+    el.classList.add("enter");
+    clearTimeout(S.enterT);
+    S.enterT = setTimeout(() => el.classList.remove("enter"), 900);
+  }
   const fn = { search: pageSearch, basket: pageBasket, organize: pageOrganize, index: pageIndex, settings: pageSettings }[page];
   fn(opt);
+}
+
+/* 左侧高亮块滑到当前页面 */
+function moveNav() {
+  const a = $("#nav a.on"), i = $("#nav .nav-ind");
+  if (!a || !i) return;
+  i.style.height = a.offsetHeight + "px";
+  i.style.transform = `translateY(${a.offsetTop}px)`;
+  requestAnimationFrame(() => i.classList.add("ready"));          // 第一次直接就位，不从顶上滑下来
 }
 
 // ================= 搜索页 =================
@@ -522,19 +694,22 @@ async function doSearch(keepSel = false) {
   const filtering = s.q.trim() || s.kind || s.time || s.review;
   S.aiMode = false;
   const seq = ++searchSeq;                       // 清空或改了搜索词：之前没查完的结果一律作废
-  if (!filtering) { S.views.search = null; S.searchKind = ""; renderHome(body); return; }
+  $("#page-search .sbox").classList.remove("busy");
+  if (!filtering) { S.searchKind = "home"; renderHome(body); return; }
   if (!S.views.search || S.searchKind !== "normal") {
     S.searchKind = "normal";
-    S.views.search = new ListView(body, { empty: () => `<div class="empty"><div class="ill">${icon("search")}</div><h3>没有找到</h3>
+    S.views.search = new ListView(body, { loading: true, empty: () => `<div class="empty"><div class="ill">${icon("search")}</div><h3>没有找到</h3>
       <p>换个关键词试试，或者让 AI 理解你的描述再找。<br>只记得大概内容时，可以搜文件里可能出现的一两个词。</p>
       <button class="btn ai" onclick="aiFind()">${icon("spark", "s")}让 AI 找</button></div>` });
   }
   const v = S.views.search;
-  const slow = setTimeout(() => { if (seq === searchSeq) v.setHead(`<span class="dot busy"></span><span>正在搜索…</span>`); }, 400);
+  const bar = setTimeout(() => { if (seq === searchSeq) $("#page-search .sbox").classList.add("busy"); }, 150);
+  const slow = setTimeout(() => { if (seq === searchSeq) v.setHead(`<span class="spin s"></span><span>正在搜索…</span>`); }, 400);
   let r;
   try { r = await api("search", Object.assign({ live: true }, s)); }
   catch (e) { r = { error: "搜索没有完成，请再试一次", rows: [] }; }
-  clearTimeout(slow);
+  clearTimeout(slow); clearTimeout(bar);
+  if (seq === searchSeq) $("#page-search .sbox").classList.remove("busy");
   if (seq !== searchSeq || r.cancelled || S.views.search !== v) return;
   if (r.error) { v.setHead(`<span style="color:var(--red)">${esc(r.error)}</span><span class="spacer"></span><button class="btn ghost sm" onclick="showSyntax()">查看语法</button>`); v.setRows([], []); return; }
   const more = r.total > r.rows.length ? `（显示前 ${fmtNum(r.rows.length)} 个）` : "";
@@ -566,19 +741,24 @@ async function doSearch(keepSel = false) {
 
 async function renderHome(body) {
   const st = S.st;
-  if (st.first_run) return renderGuide(body);
+  if (st.first_run) { S.views.search = null; return renderGuide(body); }
   const s = st.stats || {};
-  body.innerHTML = `<div class="home">
+  const nums = { files: s.n - (s.dirs || 0), content: s.content, ocr: s.ocr, rev: s.rev, ai: s.ai };
+  const show = () => $$("[data-c]", body).forEach((x) => countTo(x, nums[x.dataset.c]));
+  if ($("#recent", body)) { show(); return loadRecent(true); }    // 已经在首页：只更新数字和列表，不重画
+  body.innerHTML = `<div class="split home-split"><div class="home">
     <div class="stats">
-      <div class="stat click" id="h-files" title="查看索引详情"><div class="v">${fmtNum(s.n - (s.dirs || 0))}</div><div class="l">${icon("file", "s")}已索引文件</div></div>
-      <div class="stat"><div class="v blue">${fmtNum(s.content)}</div><div class="l">${icon("search", "s")}可搜内容</div></div>
-      <div class="stat"><div class="v">${fmtNum(s.ocr)}</div><div class="l">${icon("image", "s")}图片 / 扫描件已识别</div></div>
-      <div class="stat click" id="h-rev"><div class="v orange">${fmtNum(s.rev)}</div><div class="l">${icon("alert", "s")}需复核</div></div>
-      <div class="stat click" id="h-ai"><div class="v ai">${fmtNum(s.ai)}</div><div class="l">${icon("spark", "s")}已 AI 整理</div></div>
+      <div class="stat click" id="h-files" title="查看索引详情"><div class="v" data-c="files">0</div><div class="l">${icon("file", "s")}已索引文件</div></div>
+      <div class="stat"><div class="v blue" data-c="content">0</div><div class="l">${icon("search", "s")}可搜内容</div></div>
+      <div class="stat"><div class="v" data-c="ocr">0</div><div class="l">${icon("image", "s")}图片 / 扫描件已识别</div></div>
+      <div class="stat click" id="h-rev"><div class="v orange" data-c="rev">0</div><div class="l">${icon("alert", "s")}需复核</div></div>
+      <div class="stat click" id="h-ai"><div class="v ai" data-c="ai">0</div><div class="l">${icon("spark", "s")}已 AI 整理</div></div>
     </div>
     <div class="tryline" id="tryline"><span class="lbl">试试</span></div>
-    <div class="section-t" style="margin-top:18px">最近更新的文件</div>
-    <div class="card mini-list" id="recent" style="padding:6px"></div></div>`;
+    <div class="section-t" style="margin-top:18px">最近更新的文件<span class="small">单击预览，双击打开</span></div>
+    <div class="card mini-list" id="recent" style="padding:6px"></div></div>
+    <div class="detail hidden" id="home-detail"><div class="scroll"></div></div></div>`;
+  show();
   api("suggest").then((list) => {
     const box = $("#tryline");
     if (!box) return;
@@ -593,18 +773,18 @@ async function renderHome(body) {
   $("#h-rev").onclick = () => go("organize");
   $("#h-files").onclick = () => go("index");
   $("#h-ai").onclick = () => { $("#q").value = "ai:"; S.search.q = "ai:"; doSearch(); };
-  let r;
-  try { r = await api("search", { q: "file:", sort: "mtime", desc: true, limit: 8, live: true }); } catch (e) { r = { rows: [] }; }
-  const box = $("#recent");
-  if (!box || r.cancelled) return;
-  const lv = new ListView(box, { noDetail: true, empty: () => `<div class="muted small" style="padding:14px">还没有文件</div>` });
-  lv.setRows(r.rows || []);
+  const lv = (S.views.search = new ListView($("#recent"), { loading: true, detail: $("#home-detail"), empty: () => `<div class="muted small" style="padding:14px">还没有文件</div>` }));
   lv.head.remove();
   lv.list.style.padding = "0";
-  lv.list.addEventListener("click", (e) => {
-    const it = e.target.closest(".item");
-    if (it && !e.target.closest(".acts")) lv.openFile(+it.dataset.id);
-  });
+  loadRecent();
+}
+
+/* 首页“最近更新的文件”：单击在右侧预览，双击才打开 */
+async function loadRecent(keep = false) {
+  const v = S.views.search;
+  let r;
+  try { r = await api("search", { q: "file:", sort: "mtime", desc: true, limit: 12, live: true }); } catch (e) { r = { rows: [] }; }
+  if (S.views.search === v && v && v.o.detail && !r.cancelled) v.setRows(r.rows || [], [], keep);
 }
 
 async function showSyntax() {
@@ -703,7 +883,7 @@ async function aiExtract(rows, label) {
   wait.innerHTML = `<div class="modal"><div class="mb"><div class="loading" style="padding:8px 0"><div class="spin"></div>AI 正在阅读 ${res.ids.length} 个文件…</div></div></div>`;
   document.body.appendChild(wait);
   let r;
-  try { r = await api("ai_extract", { ids: res.ids, question: res.q }); } finally { wait.remove(); }
+  try { r = await api("ai_extract", { ids: res.ids, question: res.q }); } finally { leave(wait); }
   refreshState();
   if (r.error) {
     if (r.need_setup) { if (await confirmBox("还没有 AI 模型", esc(r.error), "去设置")) go("settings", { tab: "ai" }); }
@@ -816,7 +996,7 @@ async function pageOrganize() {
         <div class="card-b" id="og-folders"></div>
         <div class="card-b" id="og-files" style="padding:6px 0 0" hidden><div id="og-list" style="height:440px;display:flex;flex-direction:column"></div></div></div>
     </div></div>`;
-  $("#og-err").onclick = () => go("index");
+  $("#og-err").onclick = () => go("index", { errors: true });
   $("#og-rev").onclick = () => aiOrganize("review");
   $("#og-dup").onclick = findDupes;
   $("#og-all").onclick = () => aiOrganize("all");
@@ -831,6 +1011,7 @@ async function reviewMode() {
   $("#og-files").hidden = mode !== "file";
   if (mode === "folder") { S.views.organize = null; return renderReviewFolders(); }
   const v = (S.views.organize = new ListView($("#og-list"), {
+    loading: true,
     empty: () => `<div class="empty"><div class="ill" style="background:var(--green-weak);color:var(--green)">${icon("check")}</div><h3>没有需要复核的文件</h3><p>识别都很顺利。</p></div>`,
   }));
   const r = await api("review_list");
@@ -842,6 +1023,7 @@ async function reviewMode() {
 // ---------- 按文件夹结束复核：同一个文件夹里的图片统一起个名称，一次处理完 ----------
 async function renderReviewFolders() {
   const box = $("#og-folders");
+  if (!box.innerHTML.trim()) box.innerHTML = skelRows(4);
   const r = await api("review_folders");
   if (!box.isConnected || (S.revMode || "folder") !== "folder") return;
   if (!r.total) {
@@ -909,11 +1091,17 @@ function reviewFolderBody(body, f) {
   name.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) named(); };
   $('[data-x="plain"]', body).onclick = () => finishReview({ folders: [f.path] });
   let html = "", n = 0;
+  const shown = [];
   const more = async () => {
     const d = await api("review_folder", f.path, n);
     n += d.rows.length;
-    html += d.rows.map((x) => `<button class="rv-i" data-id="${x.id}" title="打开 ${esc(x.name)}">${x.thumb ? `<img src="${x.thumb}" alt="">` : icon("file")}<span>${esc(x.alias || x.name)}</span></button>`).join("");
+    html += d.rows.map((x) => `<button class="rv-i" data-id="${x.id}" title="打开 ${esc(x.name)}"><i class="rv-p ${x.has_thumb ? "wait" : ""}">${icon(x.kind === "图片" ? "image" : "file")}</i><span>${esc(x.alias || x.name)}</span></button>`).join("");
     th.innerHTML = html + (n < d.total ? `<button class="btn sm ghost rv-more">再看 12 个（还有 ${fmtNum(d.total - n)} 个）</button>` : "");
+    shown.push(...d.rows);
+    $$(".rv-i", th).forEach((b, i) => {
+      const x = shown[i], p = $(".rv-p", b);
+      if (x.has_thumb) Thumbs.queued(x, true).then((v) => { p.classList.remove("wait"); if (v) p.innerHTML = `<img src="${v}" alt="">`; });
+    });
     $$(".rv-i", th).forEach((b) => (b.onclick = async () => { const o = await api("open", +b.dataset.id); if (o.error) toast(o.error, "err"); }));
     if ($(".rv-more", th)) $(".rv-more", th).onclick = more;
   };
@@ -1044,13 +1232,15 @@ async function addRoot() {
   go("index");
 }
 
-async function pageIndex() {
+async function pageIndex(opt = {}) {
   const el = $("#page-index");
   const r = await api("roots_info");
   const st = S.st;
   el.innerHTML = `<div class="page-head"><h1>索引</h1><p>觅文把这些文件夹（含子文件夹）里的文件名和文字记在索引里，搜索时只查索引，所以很快。只读取，不做任何修改。</p></div>
     <div class="page-body"><div class="stack">
-      <div class="card"><div class="card-h"><h3>索引进度</h3><span class="sub" id="ix-sub"></span></div><div class="card-b" id="ix-live"><span class="muted small">正在读取…</span></div></div>
+      <div class="card"><div class="card-h"><h3>索引进度</h3><span class="sub" id="ix-sub"></span></div><div class="card-b" id="ix-live">${skelRows(2)}</div></div>
+      <div class="card" id="ix-err" hidden><div class="card-h"><h3>读取失败的文件</h3><span class="sub" id="ix-err-n"></span><div class="r"><span class="muted small">文件名仍然能搜到，只是搜不到里面的文字</span></div></div>
+        <div class="card-b"><div class="row wrap ix-why" id="ix-why"></div><div id="ix-err-b"></div></div></div>
       <div class="card"><div class="card-h"><h3>文件夹</h3><span class="sub">${r.roots.length} 个</span><div class="r"><button class="btn primary sm" id="fd-add">${icon("plus", "s")}添加文件夹</button></div></div>
         <div class="card-b" style="padding-top:8px">${r.roots.length ? r.roots.map((x) => `<div class="root-card">
           <div class="fi">${icon("folder", "l")}</div>
@@ -1072,11 +1262,32 @@ async function pageIndex() {
   $$("[data-open]", el).forEach((b) => (b.onclick = () => api("open_any", b.dataset.open)));
   renderFeed();
   renderIndexLive();
+  renderErrors().then(() => { if (opt.errors && $("#ix-err")) $("#ix-err").scrollIntoView({ behavior: calm() ? "auto" : "smooth", block: "start" }); });
+  clearInterval(S.ixTimer);
   S.ixTimer = setInterval(renderIndexLive, 1000);
   $("#fd-force").onclick = async () => {
     if (!(await confirmBox("重新读取全部内容", "将按当前的过滤和 OCR 设置重新读取所有文件（内容没变的文件，AI 整理结果会保留）。文件多时需要较长时间，可随时停止。", "开始"))) return;
     const x = await api("index_now", true, true); if (x.error) toast(x.error, "err"); refreshState(); renderIndexLive();
   };
+}
+
+// ---------- 读取失败的文件：索引里有多少列多少，按原因分类 ----------
+async function renderErrors() {
+  const r = await api("error_list", S.errReason || "");
+  const box = $("#ix-err-b");
+  if (!box || !r || r.error) return;
+  if (S.errReason && !r.reasons.some(([k]) => k === S.errReason)) { S.errReason = ""; if (r.total) return renderErrors(); }
+  $("#ix-err").hidden = !r.total;
+  if (!r.total) return;
+  $("#ix-err-n").textContent = `共 ${fmtNum(r.total)} 个`;
+  $("#ix-why").innerHTML = [["", r.total]].concat(r.reasons).map(([k, n]) => `<button class="chip ${(S.errReason || "") === k ? "on" : ""}" data-why="${esc(k)}">${esc(k || "全部")} ${fmtNum(n)}</button>`).join("");
+  $$("#ix-why .chip").forEach((b) => (b.onclick = () => { S.errReason = b.dataset.why; renderErrors(); }));
+  let v = S.views.index;
+  const made = !v || !box.contains(v.list);
+  if (made) v = S.views.index = new ListView(box, {});
+  box.style.height = Math.min(520, Math.max(r.rows.length > 2 ? 400 : 260, 30 + r.rows.length * 64)) + "px";
+  v.setHead(r.rows.length < r.total && !S.errReason ? `显示最近的 ${fmtNum(r.rows.length)} 个` : "单击看详情，双击打开");
+  v.setRows(r.rows, [], !made);
 }
 
 // ---------- 索引进度（“索引”页和左下角弹窗共用） ----------
@@ -1146,11 +1357,10 @@ function jobInfoHtml(j, full) {
     const cur = (x.current || []).slice(0, full ? 8 : 3);
     const curHtml = x.phase === "read" ? `<div class="ix-sec">正在处理${x.current.length > 1 ? `（同时 ${x.current.length} 个）` : ""}</div>
       ${cur.length ? cur.map((c) => `<div class="ix-row" title="${esc(c.path)}"><span class="spin s"></span><span class="nm">${esc(c.name)}</span><span class="tag ${c.ocr ? "ocr" : ""}">${c.ocr ? "OCR 识别中" : "读取中"}</span><span class="muted t">${c.secs.toFixed(0)} 秒</span></div>`).join("") : `<div class="muted small">…</div>`}` : "";
-    const recent = (x.recent || []).slice(0, full ? 12 : 4);
-    const recHtml = recent.length ? `<div class="ix-sec">刚读完</div>${recent.map((c) => `<div class="ix-row" title="${esc(c.path)}">${c.method === "error" ? icon("alert", "s red") : icon("check", "s green")}<span class="nm">${esc(c.name)}</span>
-      <span class="muted t">${c.method === "error" ? `<span class="red">${esc(c.note.slice(0, 30))}</span>` : `${esc(c.how)}${c.chars ? " · " + fmtNum(c.chars) + " 字" : ""}`}${c.secs != null ? " · " + c.secs + " 秒" : ""}</span></div>`).join("")}` : "";
-    const errHtml = full && (x.errors || []).length ? `<div class="ix-sec red">读取失败（${x.errors.length}）</div>${x.errors.slice(0, 10).map((c) => `<div class="ix-row" title="${esc(c.path)}">${icon("alert", "s red")}<span class="nm">${esc(c.name)}</span><span class="muted t">${esc(c.note)}</span></div>`).join("")}` : "";
-    return `${steps}${main}${breakdownHtml(x)}${statNums(x, full)}${curHtml}${recHtml}${errHtml}
+    const recent = (x.recent || []).slice(0, full ? 30 : 4);
+    const recHtml = recent.length ? `<div class="ix-sec">刚读完</div><div class="${full ? "ix-scroll" : ""}">${recent.map((c) => `<div class="ix-row" title="${esc(c.path)}">${c.method === "error" ? icon("alert", "s red") : icon("check", "s green")}<span class="nm">${esc(c.name)}</span>
+      <span class="muted t">${c.method === "error" ? `<span class="red">${esc(c.note.slice(0, 30))}</span>` : `${esc(c.how)}${c.chars ? " · " + fmtNum(c.chars) + " 字" : ""}`}${c.secs != null ? " · " + c.secs + " 秒" : ""}</span></div>`).join("")}</div>` : "";
+    return `${steps}${main}${breakdownHtml(x)}${statNums(x, full)}${curHtml}${recHtml}
       <div class="row" style="margin-top:12px">${x.stopping ? `<span class="muted small">正在停止，等手上的文件读完…</span>` : `<span class="muted small">可以随时停止，下次会从中断处继续。</span>`}<span class="spacer"></span>${x.stopping ? "" : stopBtn}${full ? "" : `<button class="btn sm" data-job="page">查看详情</button>`}</div>`;
   }
   if (j.busy) {
@@ -1168,7 +1378,7 @@ function jobInfoHtml(j, full) {
   if (last) {
     const ls = last.stats || {};
     html += `<div class="ix-sec">上次更新${last.phase === "stopped" ? "（中途停止）" : ""}：用时 ${fmtDur(last.elapsed)}${last.total ? `，读取了 ${fmtNum(last.done)} 个文件、${fmtChars(ls.chars)}` : ""}${ls.ocr_skipped ? `，${fmtNum(ls.ocr_skipped)} 个因名称已说明内容跳过 OCR` : ""}</div>${statNums(last, full)}`;
-    if (full && (last.errors || []).length) html += `<div class="ix-sec red">读取失败（${last.errors.length}）</div>${last.errors.slice(0, 10).map((c) => `<div class="ix-row" title="${esc(c.path)}">${icon("alert", "s red")}<span class="nm">${esc(c.name)}</span><span class="muted t">${esc(c.note)}</span></div>`).join("")}`;
+    if (full && (last.recent || []).length) html += `<div class="ix-sec">上次读取的文件${last.done > last.recent.length ? `（最后 ${last.recent.length} 个）` : ""}</div><div class="ix-scroll">${last.recent.map((c) => `<div class="ix-row" title="${esc(c.path)}">${c.method === "error" ? icon("alert", "s red") : icon("check", "s green")}<span class="nm">${esc(c.name)}</span><span class="muted t">${esc(c.time || "")} · ${esc(c.method === "error" ? c.note : c.how)}</span></div>`).join("")}</div>`;
   }
   if (!full && (j.activity || []).length) {
     const a = j.activity[0];
@@ -1195,7 +1405,9 @@ async function renderIndexLive() {
   if (!box || S.page !== "index") return;
   const j = await api("job_info");
   if (!j || j.error || !$("#ix-live")) return;
-  box.innerHTML = jobInfoHtml(j, true);
+  morph(box, jobInfoHtml(j, true));
+  const bad = j.index ? j.index.stats.errors : 0;
+  if (bad && bad !== S.lastBad && Date.now() - (S.badAt || 0) > 5000) { S.lastBad = bad; S.badAt = Date.now(); renderErrors(); }
   $("#ix-sub").textContent = j.busy ? (JOB_NAMES[j.job] || "处理中") + "中" : "";
   bindJob(box);
 }
@@ -1210,7 +1422,7 @@ async function renderPop() {
   const pop = $("#status-pop");
   const j = await api("job_info");
   if (!j || j.error || pop.hidden) return;
-  pop.innerHTML = `<div class="pop-h">${j.busy ? (JOB_NAMES[j.job] || "处理中") : "索引状态"}</div>` + jobInfoHtml(j, false);
+  morph(pop, `<div class="pop-h">${j.busy ? (JOB_NAMES[j.job] || "处理中") : "索引状态"}</div>` + jobInfoHtml(j, false));
   bindJob(pop);
 }
 function showPop() {
@@ -1266,7 +1478,7 @@ async function pageSettings(opt = {}) {
     <div class="page-body" id="set-body"></div>
     <div class="savebar ${S.dirty ? "is-dirty" : ""}" id="savebar"><span class="dirty">● 有未保存的修改</span><span class="spacer"></span>
       <button class="btn" id="set-reset">放弃修改</button><button class="btn primary" id="set-save">保存设置</button></div>`;
-  $$(".tabs button", el).forEach((b) => (b.onclick = () => { S.settingsTab = b.dataset.tab; pageSettings(); }));
+  $$(".tabs button", el).forEach((b) => (b.onclick = () => { S.settingsTab = b.dataset.tab; pageSettings().then(() => $("#set-body").classList.add("swap-in")); }));
   $("#set-save").onclick = saveSettings;
   $("#set-reset").onclick = () => { S.dirty = false; S.cfg = null; pageSettings(); };
   const body = $("#set-body");
@@ -1827,7 +2039,7 @@ function renderStatus() {
     html = `<div class="row"><span class="dot ${st.watching ? "" : "off"}"></span>${st.watching ? "实时监控中" : st.realtime ? "定时更新" : "实时监控已关闭"}</div>
       <div class="num">已索引 ${fmtNum((s.n || 0) - (s.dirs || 0))} 个文件</div>${S.lastLive ? `<div class="num ptext">${esc(S.lastLive)}</div>` : ""}`;
   }
-  $("#status-card").innerHTML = html;
+  morph($("#status-card"), html);
 }
 
 let pollBusy = false;
@@ -1862,7 +2074,7 @@ async function pollEvents() {
         if (S.page === "index") after = pageIndex;
       }
     } else if (e.type === "focus_search") {
-      if (!$(".mask")) focusSearch();
+      if (!$(".mask:not(.leaving)")) focusSearch();
     } else if (e.type === "update_available") {
       S.upd = await api("update_info"); renderUpdBadge();
       toastAction(`觅文有新版本 ${e.latest} 了`, "看看", showUpdateNotes);
@@ -1895,7 +2107,7 @@ async function pollEvents() {
 // ================= 键盘 =================
 function focusSearch() { if (S.page !== "search") go("search"); $("#q").focus(); $("#q").select(); }
 document.addEventListener("keydown", (e) => {
-  if ($(".mask")) return;
+  if ($(".mask:not(.leaving)")) return;
   const mod = e.metaKey || e.ctrlKey;
   const inInput = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
   if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); focusSearch(); return; }

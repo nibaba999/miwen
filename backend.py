@@ -3,6 +3,7 @@
 
 原则：只读。从不移动、重命名、修改或删除任何原始文件。
 """
+import re
 import base64
 import collections
 import copy
@@ -105,12 +106,39 @@ def time_clause(key):
     return TIME_FILTERS.get(key) or ""
 
 
+OFFICE_THUMB = {".pptx", ".pptm", ".ppsx", ".potx"}     # PowerPoint 存盘时会带一张首页小图，直接拿来用
+THUMB_KEEP = 300                                         # 内存里最多留这么多张（每张几十 KB）；不写到磁盘上
+_thumbs, _thumb_lock = collections.OrderedDict(), threading.Lock()
+
+
+def has_thumb(path, kind):
+    return kind in ("图片", "PDF") or os.path.splitext(path)[1].lower() in OFFICE_THUMB
+
+
 def thumbnail(path, kind, box=(640, 420)):
-    """图片 / PDF 第一页 → data:image/jpeg;base64,…（失败返回空字符串）"""
-    if kind not in ("图片", "PDF") or not os.path.exists(path):
+    """图片 / PDF 第一页 / PPT 首页 → data:image/jpeg;base64,…（失败返回空字符串）。看过的留在内存里。"""
+    if not has_thumb(path, kind):
         return ""
     try:
-        from PIL import Image
+        st = os.stat(path)
+    except OSError:
+        return ""
+    key = (path, st.st_mtime, st.st_size, box)
+    with _thumb_lock:
+        if key in _thumbs:
+            _thumbs.move_to_end(key)
+            return _thumbs[key]
+    data = _make_thumb(path, kind, box)
+    with _thumb_lock:
+        _thumbs[key] = data
+        while len(_thumbs) > THUMB_KEEP:
+            _thumbs.popitem(last=False)
+    return data
+
+
+def _make_thumb(path, kind, box):
+    try:
+        from PIL import Image, ImageOps
         if kind == "PDF":
             fitz = extractors._fitz()
             with extractors.FITZ_LOCK:          # 建索引的线程也在用 PDF 库，排队使用
@@ -118,21 +146,55 @@ def thumbnail(path, kind, box=(640, 420)):
                 try:
                     if doc.page_count == 0:
                         return ""
-                    pix = doc[0].get_pixmap(dpi=72)
-                    mode = "RGB" if pix.n == 3 else "RGBA"
-                    im = Image.frombytes(mode, (pix.width, pix.height), pix.samples).convert("RGB")
+                    page = doc[0]
+                    z = min(box[0] * 1.2 / max(page.rect.width, 1), box[1] * 1.6 / max(page.rect.height, 1), 2)
+                    pix = page.get_pixmap(matrix=fitz.Matrix(z, z), alpha=False)
+                    im = Image.frombytes("RGB" if pix.n == 3 else "L", (pix.width, pix.height), pix.samples)
                 finally:
                     doc.close()
-        else:
+        elif kind == "图片":
             im = Image.open(path)
-            im.draft("RGB", (box[0] * 2, box[1] * 2))
-            im = im.convert("RGB")
-        im.thumbnail(box)
+            im.draft("RGB", box)                # 大照片按小尺寸解码，快很多
+        else:
+            import zipfile
+            with zipfile.ZipFile(path) as z:
+                name = next((n for n in z.namelist() if n.lower() in
+                             ("docprops/thumbnail.jpeg", "docprops/thumbnail.jpg", "docprops/thumbnail.png")), None)
+                if not name:
+                    return ""
+                im = Image.open(io.BytesIO(z.read(name)))
+        im.thumbnail((max(box), max(box)) if kind == "图片" else (box[0], int(box[1] * 1.6)))
+        im = ImageOps.exif_transpose(im)        # 手机竖着拍的照片，按拍摄方向摆正
+        if im.mode in ("RGBA", "LA", "P"):      # 透明的地方垫白色，不然会变黑
+            im = im.convert("RGBA")
+            bg = Image.new("RGB", im.size, "white")
+            bg.paste(im, mask=im.getchannel("A"))
+            im = bg
+        im = im.convert("RGB")
+        im.thumbnail(box if kind == "图片" else im.size)
         buf = io.BytesIO()
         im.save(buf, "JPEG", quality=82)
         return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
     except Exception:
         return ""
+
+
+# 读取失败的原因 → 看得懂的说法。按顺序匹配，第一条对上的算
+FAIL_REASONS = [
+    ("有密码或已加密", r"password|encrypt|加密|workbook in OLE2"),
+    ("文件是空的", r"0 字节|size is 0|empty|空文件|Expected BOF record; found b''"),
+    ("没有权限或正被占用", r"Permission|denied|being used|WinError (5|32)\b|Errno 13"),
+    ("文件不在或连不上", r"No such file|找不到指定|WinError (2|3|53|59|64|67)\b|Errno 2\b"),
+    ("读取超时", r"超时|timeout|timed out"),
+    ("需要 Word 或 WPS", r"未找到 Word|只索引文件名|不支持读取旧版"),
+    ("文件损坏或格式不对", r"not a zip|BOF|Package not found|无法识别|不是 Word|corrupt|损坏|cannot (open|identify)|content.?type|truncated|"
+                      r"KeyError|no item named|Unsupported format|syntax|XML|charmap|decode|AssertionError|旧版 Office"),
+]
+
+
+def fail_reason(note):
+    note = re.sub("^读取失败：", "", note or "")
+    return next((name for name, pat in FAIL_REASONS if re.search(pat, note, re.I)), "其他原因")
 
 
 def friendly(e):
@@ -404,7 +466,7 @@ class Backend:
             "method": method, "note": r["note"] or "", "alias": r["alias"] or "", "remark": r["remark"] or "",
             "review": bool(r["needs_review"]), "ai_title": r["ai_title"] or "", "summary": r["ai_summary"] or "",
             "keywords": r["ai_keywords"] or "", "fixes": r["ai_fixes"] or "", "exists": os.path.exists(r["path"]),
-            "thumb": thumbnail(r["path"], r["kind"]),
+            "has_thumb": has_thumb(r["path"], r["kind"]),
         })
         if r["kind"] == "文件夹":
             try:
@@ -418,6 +480,31 @@ class Backend:
             d["empty_reason"] = {"name": "此格式只索引文件名，不读取内容", "error": "读取失败：" + (r["note"] or "")
                                  }.get(r["method"], "没有识别出文字")
         return d
+
+    def thumb(self, fid, small=False):
+        """缩略图单独取：文字先显示，不用等它。"""
+        with self.lock:
+            r = self.db.conn.execute("SELECT path, kind FROM files WHERE id=?", (int(fid),)).fetchone()
+        return {"thumb": thumbnail(r[0], r[1], (220, 160) if small else (640, 420)) if r else ""}
+
+    def error_list(self, reason="", limit=3000):
+        """索引里所有读取失败的文件，按原因归类。"""
+        with self.lock:
+            rows = self.db.conn.execute("SELECT * FROM files WHERE method='error' ORDER BY mtime DESC").fetchall()
+        tagged = [(fail_reason(r["note"]), r) for r in rows]
+        counts = collections.Counter(t for t, _ in tagged)
+        out = []
+        for t, r in tagged:
+            if reason and t != reason:
+                continue
+            if len(out) >= limit:
+                break
+            d = self._row(r)
+            d["status"] = t
+            if t == "其他原因":                  # 归不了类的才显示原话；完整的原因点开详情能看到
+                d["snip"] = re.sub("^读取失败：", "", r["note"] or "")
+            out.append(d)
+        return {"rows": out, "total": len(rows), "reasons": counts.most_common()}
 
     def open(self, fid, how="open"):
         with self.lock:
@@ -774,14 +861,14 @@ class Backend:
         return {"total": len(rows), "empty": sum(x["empty"] for x in out), "folders": out[:limit], "more": max(0, len(out) - limit)}
 
     def review_folder(self, folder, offset=0, n=12):
-        """一个文件夹里需复核的文件（带缩略图，帮你认出这是什么）。"""
+        """一个文件夹里需复核的文件（缩略图由界面另外取，先把列表显示出来）。"""
         with self.lock:
             rows = [r for r in self.db.review_rows() if os.path.dirname(r[1]) == folder]
         offset = max(0, int(offset))
         out = []
         for fid, path, alias, has in rows[offset:offset + n]:
             kind = extractors.kind_of(os.path.splitext(path)[1].lower())
-            out.append({"id": fid, "name": os.path.basename(path), "alias": alias or "", "thumb": thumbnail(path, kind, (220, 160))})
+            out.append({"id": fid, "name": os.path.basename(path), "alias": alias or "", "kind": kind, "has_thumb": has_thumb(path, kind)})
         return {"rows": out, "total": len(rows)}
 
     def review_finish(self, p):
@@ -1348,7 +1435,7 @@ def _context(text, terms, width=40):
 class Bridge:
     """暴露给网页的唯一对象：只有 call() 一个方法，按名字转给 Backend（只允许白名单里的接口）。"""
     ALLOWED = {
-        "state", "poll", "startup", "search", "ai_find", "detail", "open", "set_user", "syntax_help",
+        "state", "poll", "startup", "search", "ai_find", "detail", "thumb", "error_list", "open", "set_user", "syntax_help",
         "basket_add", "basket_add_search", "basket_remove", "basket_clear", "basket_list",
         "export", "export_list", "open_any", "stop_job", "index_now", "activity_list", "job_info",
         "ai_extract", "export_extract", "suggest",
