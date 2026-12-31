@@ -142,7 +142,7 @@ class Background:
         return False
 
     def _suspend_webview(self, suspend):
-        """Windows：隐藏到后台时挂起 WebView2 渲染和 GPU 进程，回到前台立刻恢复。"""
+        """Windows：隐藏到后台时先暂停页面动画并隐藏控件，再挂起 WebView2 渲染和 GPU 进程；回到前台立刻恢复。"""
         if not IS_WIN:
             return
         form = getattr(self.win, "native", None)
@@ -152,16 +152,25 @@ class Background:
             import winui
 
             def work():
+                import diag
                 try:
-                    cwv = form.webview.CoreWebView2
-                    if cwv is None:
-                        return
+                    wv = form.webview
+                    cwv = wv.CoreWebView2
                     if suspend:
-                        cwv.TrySuspendAsync()
+                        if cwv is not None:
+                            cwv.ExecuteScriptAsync("document.body&&document.body.classList.add('paused')")
+                        wv.Visible = False
+                        if cwv is not None:
+                            cwv.TrySuspendAsync()
+                        diag.log.info("后台已挂起 WebView2")
                     else:
-                        cwv.Resume()
-                except Exception:
-                    pass
+                        wv.Visible = True
+                        if cwv is not None:
+                            cwv.Resume()
+                            cwv.ExecuteScriptAsync("document.body&&document.body.classList.remove('paused')")
+                        diag.log.info("前台已恢复 WebView2")
+                except Exception as e:
+                    diag.error("切换 WebView2 挂起状态失败", e)
             winui.on_ui(form, work)
         except Exception:
             pass
