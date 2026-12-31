@@ -182,16 +182,29 @@ class Guard:
         self.win.native.webview.CoreWebView2.ProcessFailed += failed
 
     def on_loaded(self):
-        """网页第一次加载好以后，开始接收网页组件的异常报告。"""
+        """网页第一次加载好以后，开始接收网页组件的异常报告；若版本刚升级，顺手清一次浏览器缓存。"""
         if IS_WIN and not getattr(self, "_hooked", False):
             self._hooked = True
+            import agent
+            import config
             import winui
+            need_clear = self.b.settings.get("_ui_ver") != agent.VERSION
 
             def hook():
                 try:
                     self.watch_webview()
                 except Exception as e:
                     diag.error("接收网页组件异常报告失败", e)
+                if need_clear:
+                    try:
+                        cwv = self.win.native.webview.CoreWebView2
+                        cwv.CallDevToolsProtocolMethodAsync("Network.clearBrowserCache", "{}")
+                        self.b.settings["_ui_ver"] = agent.VERSION
+                        config.save(self.b.settings)
+                        cwv.Reload()
+                        diag.log.info("升级到 %s，已清理 WebView2 缓存并重新加载页面", agent.VERSION)
+                    except Exception as e:
+                        diag.error("清理 WebView2 缓存失败", e)
             winui.on_ui(self.win.native, hook)
 
     def restart(self, why):

@@ -40,11 +40,10 @@ def main():
     import webview
     b = backend.Backend()
     import pathlib
-    import agent
     page = os.path.join(resource_dir(), "index.html")
     # 直接以本地文件打开（file://），不启动任何本机网络服务：不会触发系统防火墙 / 网络权限弹窗
-    # 加上 ?v=版本号，避免升级后 WebView2 继续用旧的页面缓存
-    url = pathlib.Path(page).as_uri() + "?v=" + agent.VERSION
+    # 不能在 file:// 地址后面拼 ?v=，否则 Windows pywebview / WebView2 会把 ?v= 当成文件名报 ERR_FILE_NOT_FOUND
+    url = pathlib.Path(page).as_uri()
     b.start_page = os.environ.get("MIWEN_OPEN", "")   # 启动后打开某个页面（演示 / 检查用），例如 settings:ai、search:合同
     start_bg = "--background" in sys.argv[1:]
     win = webview.create_window("觅文 · 本地文件智能搜索", url=url, js_api=backend.Bridge(b),
