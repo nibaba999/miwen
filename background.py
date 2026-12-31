@@ -96,7 +96,7 @@ class SingleInstance:
         """后台每秒看一次有没有“请显示窗口”的条子。"""
         def loop():
             while True:
-                time.sleep(0.8)
+                time.sleep(1.5)
                 try:
                     if os.path.exists(self.req_path):
                         os.remove(self.req_path)
@@ -143,10 +143,14 @@ class Background:
 
     def hide(self):
         self.hidden = True
+        self.b.window_hidden = True
         try:
             self.win.hide()
         except Exception:
             pass
+        trim = getattr(self.b, "trim_memory", None)
+        if trim:
+            threading.Thread(target=trim, daemon=True, name="miwen-trim").start()
         if not self.b.settings.get("bg_hint_shown"):
             self.b.settings["bg_hint_shown"] = True
             try:
@@ -159,6 +163,7 @@ class Background:
 
     def show(self):
         self.hidden = False
+        self.b.window_hidden = False
         form = getattr(self.win, "native", None)
         try:
             if IS_WIN and form is not None:
@@ -181,7 +186,11 @@ class Background:
         if not self.hidden and winui.is_front(h):
             if self.enabled():
                 self.hidden = True
+                self.b.window_hidden = True
                 winui.on_ui(form, lambda: form.Hide())
+                trim = getattr(self.b, "trim_memory", None)
+                if trim:
+                    threading.Thread(target=trim, daemon=True, name="miwen-trim").start()
             else:
                 winui.on_ui(form, lambda: winui.user32.ShowWindow(h, 6))     # 最小化
             return

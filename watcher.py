@@ -33,7 +33,7 @@ class _Handler(FileSystemEventHandler):
 class Watcher:
     """roots: 要监听的文件夹；process(paths) 在后台线程中被调用，返回统计；on_update(stats) 通知界面。"""
 
-    def __init__(self, roots, process, on_update=None, delay=2.0):
+    def __init__(self, roots, process, on_update=None, delay=3.0):
         self.roots = [r for r in roots if os.path.isdir(r)]
         self.process = process
         self.on_update = on_update or (lambda stats: None)
@@ -94,7 +94,7 @@ class Watcher:
                 pass
 
     def _loop(self):
-        while not self._stop.wait(0.5):
+        while not self._stop.wait(1.5):
             now = time.time()
             with self._lock:
                 ready = [p for p, t in self._pending.items() if now - t >= self.delay]

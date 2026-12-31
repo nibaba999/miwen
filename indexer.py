@@ -13,6 +13,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 import components
 import extractors
+import fastindex
 import readproc
 import logging
 from db import unzip_text
@@ -131,6 +132,7 @@ class Indexer:
         self._phase_t0 = self._t0
         self._counts = {"scanned": 0, "done": 0, "total": 0, "root": ""}
         self._run_cache, self._dup_src = {}, {}
+        self.skipped = fastindex.new_skip_stats()
         self.stats = {"new": 0, "updated": 0, "removed": 0, "errors": 0, "unchanged": 0,
                       "name_only": 0, "text": 0, "ocr": 0, "ocr_skipped": 0, "ocr_reused": 0, "chars": 0}
 
@@ -158,7 +160,8 @@ class Indexer:
             "phase": self._phase, "elapsed": round(now - self._t0, 1),
             "scanned": c["scanned"], "done": c["done"], "total": c["total"], "root": c["root"],
             "rate": round(rate, 2) if rate else None, "eta": round(eta) if eta is not None else None,
-            "stats": dict(self.stats), "stopping": self._stop.is_set(),
+            "stats": dict(self.stats), "skipped": dict(self.skipped),
+            "scan_engine": fastindex.backend_name(), "stopping": self._stop.is_set(),
             "current": [{"path": p, "name": os.path.basename(p), "secs": round(now - t, 1),
                          "ocr": os.path.splitext(p)[1].lower() in extractors.IMAGE_EXT
                          and extractors._skip_ocr(p, self.settings) is None}
@@ -173,36 +176,9 @@ class Indexer:
         return Filters(self.settings, self.extra_skip)
 
     def _walk(self, root, f=None):
-        """产出 (路径, 是否文件夹, stat)。不跟随快捷方式 / 符号链接，避免重复和死循环。"""
+        """产出 (路径, 是否文件夹, stat)。使用跨平台并行基础索引适配器并统计跳过项。"""
         f = f or self.filters()
-        stack = [root]
-        while stack:
-            if self._stop.is_set():
-                return
-            d = stack.pop()
-            try:
-                it = os.scandir(d)
-            except OSError:
-                continue
-            with it:
-                subdirs = []
-                for e in it:
-                    try:
-                        if e.is_symlink():
-                            continue
-                        is_dir = e.is_dir(follow_symlinks=False)
-                        st = e.stat(follow_symlinks=False)
-                    except OSError:
-                        continue
-                    if is_dir:
-                        if f.skip_dir(e.name, e.path, st):
-                            continue
-                        subdirs.append(e.path)
-                        if f.index_names:
-                            yield e.path, True, st
-                    elif not f.skip_file(e.name, st):
-                        yield e.path, False, st
-            stack.extend(sorted(subdirs, reverse=True))
+        yield from fastindex.walk_fast(root, f, stop=self._stop, skipped=self.skipped)
 
     # ---------- 单个文件 ----------
     def _extract_paced(self, p, st, f):
@@ -236,6 +212,10 @@ class Indexer:
             return e
 
     def _read_file(self, p, s):
+        if self.isolate and self._pool is None:
+            with self._ilock:
+                if self._pool is None:
+                    self._pool = readproc.Pool(self.settings.get("cpu_level", "balanced"))
         pool = self._pool
         if pool is None or pool.broken:
             return extractors.extract(p, s)
@@ -613,9 +593,11 @@ class Indexer:
         """新建 / 修改 / 删除 / 改名的路径 → 更新对应记录。返回统计。"""
         stats = {"new": 0, "updated": 0, "removed": 0, "errors": 0, "unchanged": 0,
                       "name_only": 0, "text": 0, "ocr": 0, "ocr_skipped": 0, "ocr_reused": 0, "chars": 0}
-        if self.isolate:
-            self._pool = readproc.Pool(self.settings.get("cpu_level", "balanced"))
+        level = self.settings.get("cpu_level", "balanced")
+        set_low_priority(level != "fast", level)
+        self.gov = CpuGovernor(lambda: target_cores(self.settings), self._stop)
         try:
+            # 读取子进程改成按需启动（真正要读文件内容时才拉起），避免删除/改名/未变化文件空耗 CPU
             return self._process_paths(paths, stats)
         finally:
             if self._pool is not None:
@@ -657,6 +639,7 @@ class Indexer:
                             continue
                         self._index_name(q, qst, qdir, o)
                     else:
+                        self.gov.wait()
                         self._index_content(q, qst, o, f, stats)
                     stats["updated" if o else "new"] += 1
                     self.db.commit()             # 一个一个提交：移入大文件夹时不长时间占着写锁

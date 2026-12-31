@@ -15,6 +15,10 @@
   size:       size:>10mb  size:<100kb  size:1mb..5mb  size:empty|tiny|small|medium|large|huge
   dm:         修改日期：dm:today  dm:thisweek  dm:thismonth  dm:2025  dm:2025-09  dm:>2025-01-01
               dm:2025-01-01..2025-06-30  dm:lastyear …
+  parent:     直属所在文件夹：parent:C:\教务文件   （不含更深层子文件夹）
+  depth:      目录层级：depth:3   depth:<=2   depth:>=4
+  empty:      空文件（0 字节）或没有内容的文件夹
+  dupe:       只看当前已复核出的重复文件
   review:     只看需复核
   ai:         只看已 AI 整理
 """
@@ -178,7 +182,8 @@ def parse_term(tok):
     low = tok.lower()
     m = re.match(r"^([a-z]+):(.*)$", low)
     if m and m.group(1) in ("ext", "path", "name", "content", "kind", "type", "size", "dm",
-                            "file", "folder", "review", "ai", "文件", "文件夹"):
+                            "file", "folder", "review", "ai", "parent", "depth", "empty", "dupe",
+                            "文件", "文件夹"):
         key = m.group(1)
         val = _unquote(tok[len(key) + 1:])
         if key == "ext":
@@ -188,6 +193,18 @@ def parse_term(tok):
             return Term("ext", ["." + e for e in exts], neg)
         if key == "path":
             return Term("pathkw", val, neg) if val else None
+        if key == "parent":
+            return Term("parent", val, neg) if val else None
+        if key == "depth":
+            dm = re.fullmatch(r"(<=|>=|<|>|=)?(\d+)", val.strip())
+            if not dm:
+                raise QueryError("depth: 格式示例：depth:3 或 depth:<=2")
+            op, n = dm.group(1) or "=", int(dm.group(2))
+            return Term("depth", (op, n), neg)
+        if key == "empty":
+            return Term("empty", None, neg)
+        if key == "dupe":
+            return Term("dupe", None, neg)
         if key in ("name", "content"):
             return Term(key, val, neg) if val else None
         if key in ("kind", "type"):

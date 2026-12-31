@@ -18,6 +18,7 @@ import threading
 import time
 
 import ai
+import autostart
 import config
 import extractors
 import output
@@ -107,8 +108,13 @@ def time_clause(key):
 
 
 OFFICE_THUMB = {".pptx", ".pptm", ".ppsx", ".potx"}     # PowerPoint 存盘时会带一张首页小图，直接拿来用
-THUMB_KEEP = 300                                         # 内存里最多留这么多张（每张几十 KB）；不写到磁盘上
+THUMB_KEEP = 120                                         # 内存里最多留这么多张（每张几十 KB）；不写到磁盘上
 _thumbs, _thumb_lock = collections.OrderedDict(), threading.Lock()
+
+
+def clear_thumbs():
+    with _thumb_lock:
+        _thumbs.clear()
 
 
 def has_thumb(path, kind):
@@ -245,12 +251,15 @@ class Backend:
         self.window = None                       # 桌面窗口（用于选择文件夹等对话框）
         self.background = None                   # 后台运行、全局快捷键（见 background.py）
         self.last_poll = 0                       # 网页上次来取事件的时间，用来判断网页有没有卡住（见 guard.py）
+        self.window_hidden = False               # 窗口是否隐藏到后台（托盘 / 程序坞）
         self.dialog = False                      # 正开着“选择文件夹 / 保存”对话框
         self._basket_path = os.path.join(self.data_dir, "basket.json")
         self.basket = self._load_basket()
         self._auto_timer = None
+        self._dup_cache = None                   # 缓存的重复文件复核结果（不占空闲 CPU）
         self.upd = {"state": "idle", "info": None, "done": 0, "total": 0, "path": "", "error": ""}   # 在线更新
         self._upd_stop = False
+        self._rel_cache = {}                     # 手动拉取的版本列表缓存 {source: [...]}
         self.comp = {"state": "idle", "done": 0, "total": 0, "text": "", "error": ""}    # 文字识别组件的下载
         self._comp_stop = False
         self.start_page = ""                     # 启动后打开的页面（MIWEN_OPEN，演示 / 检查用）
@@ -308,6 +317,9 @@ class Backend:
             "sysocr": {"ok": sysocr.available(), "name": sysocr.name(), "why": sysocr.why_unavailable()},
             "components": components.status(),
             "has_window": self.window is not None, "sep": os.sep, "can_props": IS_WIN and self.window is not None,
+            "dup_groups": len((self._dup_cache or {}).get("groups", [])),
+            "autostart": autostart.is_enabled(), "autostart_supported": autostart.supported(),
+            "bookmarks": list(self.settings.get("bookmarks") or []),
             "desktop": os.path.join(os.path.expanduser("~"), "Desktop"), "start": self.start_page,
         }
 
@@ -359,6 +371,7 @@ class Backend:
             with self.slock:
                 if cancelled is not None and cancelled():
                     raise Cancelled()
+                self.sdb._dupe_ids = [f["id"] for g in (self._dup_cache or {}).get("groups", []) for f in g["files"]]
                 rows, terms, total, ms = self.sdb.search(
                     q, cancelled=cancelled, scope=p.get("scope") or "all", kind=kind, review_only=bool(p.get("review")),
                     sort=p.get("sort") or "auto", desc=p.get("desc"), limit=limit)
@@ -522,6 +535,56 @@ class Backend:
         else:
             {"open": open_path, "reveal": reveal_path, "quicklook": quick_look}[how](r["path"])
         return {"ok": True}
+
+    def open_many(self, ids, how="copy"):
+        """批量复制文件到剪贴板。"""
+        if how != "copy":
+            return {"error": "批量操作目前仅支持复制"}
+        want = [int(x) for x in (ids or []) if str(x).isdigit()]
+        with self.lock:
+            rows = self.db.get_many(want, content=False)
+        paths = [r["path"] for r in rows if os.path.exists(r["path"])]
+        if not paths:
+            return {"error": "没有可复制的文件"}
+        winui.copy_files(paths)
+        return {"ok": True, "count": len(paths)}
+
+    def paths_of(self, ids):
+        """批量取完整路径（多选复制路径用）。"""
+        want = [int(x) for x in (ids or []) if str(x).isdigit()]
+        with self.lock:
+            rows = self.db.get_many(want, content=False)
+        return {"paths": [r["path"] for r in rows], "names": [r["name"] for r in rows]}
+
+    def autostart_info(self):
+        return {"supported": autostart.supported(), "enabled": autostart.is_enabled()}
+
+    def autostart_set(self, on):
+        try:
+            r = autostart.set_enabled(bool(on))
+            self.settings["autostart"] = bool(r["enabled"])
+            config.save(self.settings)
+            return r
+        except OSError as e:
+            return {"error": "设置开机自启失败：%s" % e}
+
+    def bookmark_save(self, name, q="", scope="all", kind="", review=False):
+        name = " ".join(str(name or "").split())[:40]
+        if not name:
+            return {"error": "请填写书签名称"}
+        bms = list(self.settings.get("bookmarks") or [])
+        item = {"name": name, "q": str(q or ""), "scope": str(scope or "all"),
+                "kind": str(kind or ""), "review": bool(review)}
+        bms = [b for b in bms if b.get("name") != name] + [item]
+        self.settings["bookmarks"] = bms[:30]
+        config.save(self.settings)
+        return {"ok": True, "bookmarks": self.settings["bookmarks"]}
+
+    def bookmark_delete(self, name):
+        bms = [b for b in (self.settings.get("bookmarks") or []) if b.get("name") != name]
+        self.settings["bookmarks"] = bms
+        config.save(self.settings)
+        return {"ok": True, "bookmarks": bms}
 
     def set_user(self, fid, alias, remark, review=None):
         with self.lock:
@@ -712,16 +775,49 @@ class Backend:
                         st["new"], st["updated"], st["removed"],
                         "，读取失败 %d" % st["errors"] if st["errors"] else "")
                 self._job_done("index", text, stats=st, manual=bool(manual))
+                # 索引 / 手动重新索引后复核重复文件（增量时只看有新文件或同大小的变化，平时不读盘）
+                if not st.get("stopped") and (force or manual or st.get("new") or st.get("updated")):
+                    try:
+                        res = self.find_duplicates(force=bool(force or manual))
+                        if res.get("groups"):
+                            self.emit("dupes_updated", groups=len(res["groups"]), waste=res["total_waste"])
+                    except Exception as e:
+                        diag.error("自动复核重复文件出错", e)
                 if self.watcher is None and self.settings.get("realtime_watch", True):
-                    self.start_watcher()
+                    if self.start_watcher():
+                        self._schedule_auto()
             except Exception as e:
                 diag.error("索引出错", e)
                 self._job_done("index", "索引出错：%s" % friendly(e), error=True)
             finally:
                 self.indexer = None
                 db.close()
+                self.trim_memory()
         self._start_job("index", work, lambda: holder.get("ix") and holder["ix"].stop())
         return {"ok": True}
+
+    def trim_memory(self):
+        """把空闲时占着的缓存还给操作系统（隐藏到后台或索引完成后调用）。"""
+        import gc
+        clear_thumbs()
+        with self.lock:
+            self.db.shrink()
+            if getattr(self, "sdb", None) is not None:
+                self.sdb.shrink()
+        if self.wdb is not None:
+            try:
+                with indexer.INDEX_LOCK:
+                    self.wdb.shrink()
+            except Exception:
+                pass
+        gc.collect()
+        if IS_WIN:
+            try:
+                import ctypes
+                k = ctypes.windll.kernel32
+                k.SetProcessWorkingSetSize(k.GetCurrentProcess(), ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+            except Exception:
+                pass
 
     def _schedule_auto(self):
         mins = int(self.settings.get("auto_update_minutes", 0) or 0)
@@ -729,10 +825,13 @@ class Backend:
             self._auto_timer.cancel()
             self._auto_timer = None
         if mins > 0:
+            # 实时监控已正常工作时，兜底全盘扫描至少间隔 2 小时，避免每 30 分钟白扫 10 万个文件
+            wait_mins = max(mins, 120) if self.watcher is not None else mins
+
             def tick():
                 self.index_now()
                 self._schedule_auto()
-            self._auto_timer = threading.Timer(mins * 60, tick)
+            self._auto_timer = threading.Timer(wait_mins * 60, tick)
             self._auto_timer.daemon = True
             self._auto_timer.start()
 
@@ -1125,16 +1224,79 @@ class Backend:
             return {"error": "这个版本没有适合这台电脑的安装包，请打开下载页看看"}
         if self.upd["state"] == "downloading":
             return {"ok": True}
+        return self._start_update_download(info, info["asset"], mode="auto")
+
+    def update_releases(self, source="auto"):
+        """拉取 GitHub / Gitee 上的版本和安装包列表，供用户手动选择。"""
+        import agent
+        source = (source or "auto").lower()
+        try:
+            rels = updater.list_releases(source=source)
+        except updater.UpdateError as e:
+            return {"error": str(e)}
+        self._rel_cache[source] = rels
+        return {"releases": rels, "source": source, "current": agent.VERSION}
+
+    def update_open_url(self, url):
+        """在浏览器中打开指定的 GitHub / Gitee 地址（先校验域名白名单）。"""
+        import webbrowser
+        updater._check_url(str(url or ""))
+        webbrowser.open(str(url))
+        return {"ok": True}
+
+    def update_download_custom(self, tag, asset_name, source="auto", mode="auto"):
+        """按用户选择的来源、版本、安装包和连接方式下载。"""
+        import agent
+        import webbrowser
+        if self.upd["state"] == "downloading":
+            return {"error": "已有安装包正在下载，请稍候或先取消"}
+        source = (source or "auto").lower()
+        mode = (mode or "auto").lower()
+        rels = self._rel_cache.get(source)
+        if not rels:
+            try:
+                rels = updater.list_releases(source=source)
+                self._rel_cache[source] = rels
+            except updater.UpdateError as e:
+                return {"error": str(e)}
+        rel = next((r for r in rels if r["tag"] == tag), None)
+        if not rel:
+            return {"error": "没有找到版本 %s" % tag}
+        asset = next((a for a in rel["assets"] if a["name"] == asset_name), None)
+        if not asset:
+            return {"error": "版本 %s 中没有找到安装包 %s" % (tag, asset_name)}
+        if mode == "browser":
+            urls = asset.get("urls") or []
+            pick = next((u[1] for u in urls if source != "auto" and u[0].lower() == source), urls[0][1] if urls else rel["page"])
+            updater._check_url(pick)
+            webbrowser.open(pick)
+            return {"ok": True, "browser": True, "url": pick}
+        info = {
+            "current": agent.VERSION,
+            "latest": rel["tag"],
+            "newer": updater.is_newer(rel["tag"], agent.VERSION),
+            "name": rel["name"],
+            "notes": rel["notes"],
+            "page": rel["page"],
+            "published": rel["published"],
+            "asset": asset,
+            "sources": rel["sources"],
+            "can_install": updater.can_install(),
+        }
+        self.upd.update(info=info, error="")
+        return self._start_update_download(info, asset, mode=mode)
+
+    def _start_update_download(self, info, asset, mode="auto"):
         self._upd_stop = False
-        self.upd.update(state="downloading", done=0, total=info["asset"]["size"], path="", error="")
+        self.upd.update(state="downloading", done=0, total=asset.get("size") or 0, path="", error="")
 
         def prog(done, total, secs):
             self.upd.update(done=done, total=total)
 
         def run():
             try:
-                path = updater.download(info["asset"], os.path.join(self.data_dir, "updates"), prog,
-                                        stop=lambda: self._upd_stop)
+                path = updater.download(asset, os.path.join(self.data_dir, "updates"), prog,
+                                        stop=lambda: self._upd_stop, mode=mode)
                 self.upd.update(state="ready", path=path)
                 self.emit("update_ready", latest=info["latest"])
             except updater.UpdateError as e:
@@ -1215,15 +1377,118 @@ class Backend:
         return {"files": files, "ocr": ocr, "complete": complete, "secs": round(secs)}
 
     # ================= 重复文件 =================
-    def find_duplicates(self):
-        """找内容完全一样的文件（先按大小分组，再比较内容）。只读取，不改动任何文件。"""
+    def _dup_ignored(self):
         with self.lock:
-            rows = [(r[0], r[1], r[2]) for r in self.db.conn.execute(
-                "SELECT id, path, size FROM files WHERE kind!='文件夹' AND size>=?", (dupes.MIN_SIZE,))]
+            raw = self.db.get_meta("dup_ignored") or "[]"
+        try:
+            return set(json.loads(raw))
+        except Exception:
+            return set()
+
+    def _save_dup_ignored(self, items):
+        with self.lock:
+            self.db.set_meta("dup_ignored", json.dumps(sorted(items)))
+            self.db.commit()
+
+    def dup_status(self):
+        """只返回缓存的重复文件摘要，不读盘、不占 CPU。"""
+        c = self._dup_cache
+        if not c:
+            return {"checked": False, "groups": [], "total_waste": 0, "files": 0,
+                    "ignored": len(self._dup_ignored()), "checked_at": ""}
+        return c
+
+    def find_duplicates(self, force=False):
+        """找内容完全一样的文件（先按大小分组，再比较内容，并自动标出建议保留的一份）。
+        force=False 时若已有缓存且无须重算则直接返回。"""
+        if not force and self._dup_cache is not None:
+            return self._dup_cache
+        ignored = self._dup_ignored()
+        with self.lock:
+            rows = [(r[0], r[1], r[2], r[3]) for r in self.db.conn.execute(
+                "SELECT id, path, size, mtime FROM files WHERE kind!='文件夹' AND size>=?", (dupes.MIN_SIZE,))]
         t0 = time.time()
-        groups = dupes.find(rows)
-        return {"groups": groups, "total_waste": sum(g["waste"] for g in groups),
-                "files": sum(g["count"] for g in groups), "secs": round(time.time() - t0, 1)}
+        groups = dupes.find(rows, ignored=ignored)
+        res = {
+            "checked": True,
+            "groups": groups,
+            "total_waste": sum(g["waste"] for g in groups),
+            "files": sum(g["count"] for g in groups),
+            "ignored": len(ignored),
+            "secs": round(time.time() - t0, 1),
+            "checked_at": time.strftime("%H:%M:%S"),
+        }
+        self._dup_cache = res
+        return res
+
+    def dup_ignore(self, group_hash):
+        """忽略一组重复文件，以后复核不再提示。"""
+        h = str(group_hash or "").strip()
+        if not h:
+            return {"error": "缺少组标识"}
+        ignored = self._dup_ignored()
+        ignored.add(h)
+        self._save_dup_ignored(ignored)
+        if self._dup_cache:
+            groups = [g for g in self._dup_cache["groups"] if g.get("hash") != h]
+            self._dup_cache = dict(
+                self._dup_cache,
+                groups=groups,
+                total_waste=sum(g["waste"] for g in groups),
+                files=sum(g["count"] for g in groups),
+                ignored=len(ignored),
+            )
+        return self.dup_status()
+
+    def dup_clear_ignored(self):
+        """恢复所有之前忽略的重复文件组。"""
+        self._save_dup_ignored(set())
+        return self.find_duplicates(force=True)
+
+    def dup_trash(self, ids):
+        """把用户确认要清理的多余重复文件移到系统回收站 / 废纸篓（可随时还原），并从索引移除。"""
+        want = []
+        seen = set()
+        for x in ids or []:
+            try:
+                i = int(x)
+            except (TypeError, ValueError):
+                continue
+            if i not in seen:
+                seen.add(i)
+                want.append(i)
+        if not want:
+            return {"error": "没有选中要清理的文件"}
+        with self.lock:
+            rows = self.db.get_many(want, content=False)
+        targets = [(r["id"], r["path"], r["size"] or 0) for r in rows if r["kind"] != "文件夹"]
+        if not targets:
+            return {"error": "选中的文件不在索引中"}
+        by_path = {os.path.normpath(p): (fid, size) for fid, p, size in targets}
+        ok_paths, failed = dupes.move_to_trash([p for _, p, _ in targets])
+        trashed_ids = [by_path[p][0] for p in ok_paths if p in by_path]
+        freed = sum(by_path[p][1] for p in ok_paths if p in by_path)
+        if trashed_ids:
+            with indexer.INDEX_LOCK:
+                with self.lock:
+                    self.db.remove_ids(trashed_ids)
+        # 更新缓存里的重复组：移除已清理的文件，只剩 1 份的组自动消失
+        if self._dup_cache and trashed_ids:
+            gone = set(trashed_ids)
+            groups = []
+            for g in self._dup_cache["groups"]:
+                left = [f for f in g["files"] if f["id"] not in gone]
+                if len(left) >= 2:
+                    rec = g["recommended_id"] if any(f["id"] == g["recommended_id"] for f in left) else left[0]["id"]
+                    groups.append(dict(g, files=left, count=len(left), waste=g["size"] * (len(left) - 1), recommended_id=rec))
+            self._dup_cache = dict(
+                self._dup_cache,
+                groups=groups,
+                total_waste=sum(g["waste"] for g in groups),
+                files=sum(g["count"] for g in groups),
+            )
+        return {"ok": True, "trashed": len(trashed_ids), "freed": freed,
+                "failed": [{"path": p, "error": e} for p, e in failed]}
 
     # ================= 问题报告 =================
     def export_report(self):
@@ -1435,11 +1700,12 @@ def _context(text, terms, width=40):
 class Bridge:
     """暴露给网页的唯一对象：只有 call() 一个方法，按名字转给 Backend（只允许白名单里的接口）。"""
     ALLOWED = {
-        "state", "poll", "startup", "search", "ai_find", "detail", "thumb", "error_list", "open", "set_user", "syntax_help",
+        "state", "poll", "startup", "search", "ai_find", "detail", "thumb", "error_list", "open", "open_many", "paths_of", "set_user", "syntax_help",
+        "autostart_info", "autostart_set", "bookmark_save", "bookmark_delete",
         "basket_add", "basket_add_search", "basket_remove", "basket_clear", "basket_list",
         "export", "export_list", "open_any", "stop_job", "index_now", "activity_list", "job_info",
         "ai_extract", "export_extract", "suggest",
-        "update_info", "update_check", "update_download", "update_cancel", "update_open_page", "components_info", "components_download", "components_cancel", "export_report", "open_logs", "find_duplicates", "guide_folders", "estimate_folder", "update_install",
+        "update_info", "update_check", "update_download", "update_releases", "update_download_custom", "update_open_url", "update_cancel", "update_open_page", "components_info", "components_download", "components_cancel", "export_report", "open_logs", "find_duplicates", "dup_status", "dup_ignore", "dup_clear_ignored", "dup_trash", "guide_folders", "estimate_folder", "update_install",
         "ai_plan", "ai_run", "review_list", "review_folders", "review_folder", "review_finish", "review_undo", "roots_info", "roots_set", "roots_add", "roots_remove",
         "pick_folder", "pick_save", "settings_get", "settings_save", "provider_new", "provider_test",
         "usage_summary", "index_storage", "index_compact", "index_move",

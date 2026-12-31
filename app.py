@@ -44,13 +44,18 @@ def main():
     # 直接以本地文件打开（file://），不启动任何本机网络服务：不会触发系统防火墙 / 网络权限弹窗
     url = pathlib.Path(page).as_uri()
     b.start_page = os.environ.get("MIWEN_OPEN", "")   # 启动后打开某个页面（演示 / 检查用），例如 settings:ai、search:合同
+    start_bg = "--background" in sys.argv[1:]
     win = webview.create_window("觅文 · 本地文件智能搜索", url=url, js_api=backend.Bridge(b),
                                 width=1360, height=860, min_size=(1000, 640), background_color="#f5f6f8",
+                                hidden=start_bg and bool(b.settings.get("run_in_background", True)),
                                 text_select=True)
     b.window = win
     win.events.closed += b.shutdown
     bg = background.Background(win, b, icon_path=os.path.join(resource_dir("assets"), "icon.png"))
     bg.install()                                    # 关闭窗口 = 藏到后台（设置里可关）
+    if start_bg and bg.enabled():
+        bg.hidden = True
+        b.window_hidden = True
     inst.watch(bg.show)
     b.background = bg
     import guard

@@ -18,7 +18,8 @@ import time
 import diag
 
 IS_WIN = sys.platform == "win32"
-STEP = 5                # 每隔几秒看一次
+STEP = 5                # 前台每隔几秒看一次
+IDLE_STEP = 15           # 隐藏到后台时每隔几秒看一次（尽量不唤醒线程）
 FROZEN = 25             # 整个程序冻住多少秒后记录
 UI_SLOW = 15            # 窗口多少秒没反应后记录
 UI_DEAD = 60            # 窗口多少秒没反应后重新打开
@@ -91,17 +92,22 @@ class Guard:
         prev = time.monotonic()
         self.reset(prev)
         while True:
+            hidden = bool(getattr(self.b, "window_hidden", False))
+            step = IDLE_STEP if hidden else STEP
             if self.f:
-                faulthandler.dump_traceback_later(FROZEN, file=self.f)      # 下一圈按时回来就会重新计时
-            if self._stop.wait(STEP):
+                faulthandler.dump_traceback_later(FROZEN + step, file=self.f)      # 下一圈按时回来就会重新计时
+            if self._stop.wait(step):
                 faulthandler.cancel_dump_traceback_later()
                 return
             now = time.monotonic()
             try:
-                if now - prev > STEP + 10:                   # 电脑睡眠过，或冻住后又恢复了
+                if now - prev > step + 10:                   # 电脑睡眠过，或冻住后又恢复了
                     diag.log.info("停顿了 %d 秒后继续（电脑睡眠，或程序一度没有反应）", now - prev)
                     if self.f:
                         self._wipe()
+                    self.reset(now)
+                elif getattr(self.b, "window_hidden", False):
+                    # 窗口藏在后台时，不再每隔几秒往界面线程投递检查任务，避免空耗 CPU
                     self.reset(now)
                 else:
                     self.prune()

@@ -297,10 +297,26 @@ class ListView {
       const it = e.target.closest(".item");
       if (!it) return;
       e.preventDefault();
-      this.select(+it.dataset.id, false);
-      this.menu(+it.dataset.id, e.clientX, e.clientY);
+      const id = +it.dataset.id;
+      if (!this.msel || !this.msel.has(id)) this.select(id, false);
+      this.menu(id, e.clientX, e.clientY);
     });
+    this.msel = new Set();
+    this.lastClick = null;
     this.loadDetail = debounce((id) => this._loadDetail(id), 25);
+  }
+
+  _paintMsel() {
+    $$(".item", this.list).forEach((el) => {
+      const id = +el.dataset.id;
+      el.classList.toggle("msel", this.msel && this.msel.has(id) && this.msel.size > 1);
+    });
+  }
+
+  selectAll() {
+    this.msel = new Set(this.rows.map((r) => r.id));
+    this._paintMsel();
+    if (this.rows.length) toast(`已选中 ${fmtNum(this.msel.size)} 项（右键可批量复制）`, "ok");
   }
 
   setHead(html) { this.head.innerHTML = html; }
@@ -310,6 +326,7 @@ class ListView {
     this.list.classList.toggle("fresh", !this.rows.length && !keepSel);      // 只在第一次出结果时依次浮现；边打字边搜时不闪
     this.rows = rows || []; this.terms = terms || [];
     this.list.innerHTML = ""; this.shown = 0;
+    this.msel = new Set();
     this.renderMore();
     while (top && this.list.scrollHeight < top + this.list.clientHeight && this.shown < this.rows.length) this.renderMore();
     this.list.scrollTop = top;
@@ -364,7 +381,31 @@ class ListView {
       else if (act === "remove") { await api("basket_remove", [id]); this.o.onRemove && this.o.onRemove(id); refreshState(); }
       return;
     }
+    const mod = e.metaKey || e.ctrlKey;
+    if (e.shiftKey && this.lastClick != null) {
+      const a = this.rows.findIndex((r) => r.id === this.lastClick);
+      const b = this.rows.findIndex((r) => r.id === id);
+      if (a >= 0 && b >= 0) {
+        this.msel = new Set();
+        for (let i = Math.min(a, b); i <= Math.max(a, b); i++) this.msel.add(this.rows[i].id);
+        this.select(id, false);
+        this._paintMsel();
+        return;
+      }
+    }
+    if (mod) {
+      if (!this.msel) this.msel = new Set();
+      if (this.sel != null && !this.msel.size) this.msel.add(this.sel);
+      if (this.msel.has(id)) this.msel.delete(id); else this.msel.add(id);
+      this.lastClick = id;
+      this.select(id, false);
+      this._paintMsel();
+      return;
+    }
+    this.msel = new Set([id]);
+    this.lastClick = id;
     this.select(id);
+    this._paintMsel();
   }
 
   select(id, scroll = true, keepDetailScroll = false) {
@@ -395,6 +436,29 @@ class ListView {
 
   /* 右键菜单 */
   menu(id, x, y) {
+    const ids = this.msel && this.msel.size > 1 && this.msel.has(id) ? [...this.msel] : [id];
+    if (ids.length > 1) {
+      showMenu(x, y, [
+        ["copy", `复制选中的 ${ids.length} 个文件`, "", async () => {
+          const res = await api("open_many", ids, "copy");
+          if (res.error) toast(res.error, "err"); else toast(`已复制 ${res.count} 个文件`, "ok");
+        }],
+        ["copy", `复制全部完整路径（${ids.length} 项）`, "", async () => {
+          const res = await api("paths_of", ids);
+          if (res.error) toast(res.error, "err"); else copyText((res.paths || []).join("\n"));
+        }],
+        ["copy", `复制全部文件名（${ids.length} 项）`, "", async () => {
+          const res = await api("paths_of", ids);
+          if (res.error) toast(res.error, "err"); else copyText((res.names || []).join("\n"));
+        }],
+        null,
+        ["basket", `全部加入材料篮（${ids.length} 项）`, "", async () => {
+          const res = await api("basket_add", ids);
+          if (!res.error) { toast(`已加入材料篮（${ids.length} 项）`, "ok"); refreshState(); }
+        }],
+      ]);
+      return;
+    }
     const r = this.rows.find((v) => v.id === id);
     if (!r) return;
     const folder = r.kind === "文件夹";
@@ -536,6 +600,8 @@ class ListView {
         else if (a === "cancel") $(".edit-box", sc).hidden = true;
         else if (a === "save") {
           await api("set_user", d.id, $('[data-e="alias"]', sc).value, $('[data-e="remark"]', sc).value, $('[data-e="review"]', sc).checked);
+          await refreshState();
+          syncOrganizeStats();
           toast("已保存", "ok");
           await this.refreshRow(d.id);
           refreshState();
@@ -661,16 +727,49 @@ function pageSearch(opt = {}) {
 
 function renderFilters() {
   const s = S.search;
+  const bms = (S.st && S.st.bookmarks) || [];
+  const bmHtml = bms.map((b) => `<span class="bm-chip" data-bm="${esc(b.name)}" title="${esc(b.q || b.kind || "筛选")}"><span>${esc(b.name)}</span><span class="x" data-bmdel="${esc(b.name)}" title="删除书签">×</span></span>`).join("");
   $("#filters").innerHTML = KINDS.map(([v, t]) => `<button class="chip ${s.kind === v ? "on" : ""}" data-kind="${v}">${t}</button>`).join("")
     + `<span class="gap"></span><select class="input" id="f-time">${opts(TIMES, s.time)}</select>
       <button class="chip warn ${s.review ? "on" : ""}" id="f-review">${icon("alert", "s")}只看需复核</button>
+      <button class="chip" id="f-dupe" title="筛选已复核出的重复文件">重复</button>
       <span class="spacer"></span>
+      <button class="btn ghost sm" id="f-bmsave" title="把当前搜索和筛选存为书签">☆ 存书签</button>
       <select class="input" id="f-sort">${opts(SORTS, s.sort)}</select>
-      <button class="btn ghost sm" id="f-help">${icon("help", "s")}高级语法</button>`;
+      <button class="btn ghost sm" id="f-help">${icon("help", "s")}高级语法</button>`
+    + (bmHtml ? `<div class="bm-bar" style="flex-basis:100%">${bmHtml}</div>` : "");
   $$("#filters [data-kind]").forEach((b) => (b.onclick = () => { s.kind = b.dataset.kind; renderFilters(); S.aiMode ? aiFind() : doSearch(); }));
   $("#f-time").onchange = (e) => { s.time = e.target.value; S.aiMode ? aiFind() : doSearch(); };
   $("#f-sort").onchange = (e) => { s.sort = e.target.value; s.desc = s.sort === "mtime" || s.sort === "size" ? true : null; doSearch(); };
   $("#f-review").onclick = () => { s.review = !s.review; S.aiMode = false; renderFilters(); doSearch(); };
+  $("#f-dupe").onclick = () => {
+    const q = $("#q").value.trim();
+    $("#q").value = q.includes("dupe:") ? q.replace(/\bdupe:\s*/g, "").trim() : ("dupe: " + q).trim();
+    s.q = $("#q").value; S.aiMode = false; doSearch();
+  };
+  $("#f-bmsave").onclick = async () => {
+    const suggested = (s.q || s.kind || "常用筛选").slice(0, 18);
+    const name = prompt("给这个搜索书签起个名字：", suggested);
+    if (!name || !name.trim()) return;
+    const r = await api("bookmark_save", name.trim(), $("#q").value, s.scope, s.kind, s.review);
+    if (r.error) return toast(r.error, "err");
+    S.st.bookmarks = r.bookmarks;
+    renderFilters();
+    toast("书签已保存", "ok");
+  };
+  $$("#filters [data-bm]").forEach((el) => (el.onclick = (e) => {
+    if (e.target.closest("[data-bmdel]")) return;
+    const bm = bms.find((x) => x.name === el.dataset.bm);
+    if (!bm) return;
+    $("#q").value = bm.q || ""; s.q = $("#q").value;
+    s.scope = bm.scope || "all"; s.kind = bm.kind || ""; s.review = !!bm.review;
+    renderScope(); renderFilters(); doSearch();
+  }));
+  $$("#filters [data-bmdel]").forEach((x) => (x.onclick = async (e) => {
+    e.stopPropagation();
+    const r = await api("bookmark_delete", x.dataset.bmdel);
+    if (!r.error) { S.st.bookmarks = r.bookmarks; renderFilters(); }
+  }));
   $("#f-help").onclick = showSyntax;
 }
 
@@ -975,7 +1074,7 @@ async function pageOrganize() {
   el.innerHTML = `<div class="page-head"><h1>复核与整理</h1><p>图片、扫描件识别得没把握的文件放在这里，请人看一眼；也可以让 AI 批量整理：修正识别错字、判断文件类型和人员、起一个好记的标题（只写进索引，原文件不动）。</p></div>
     <div class="page-body"><div class="stack">
       <div class="stats">
-        <div class="stat"><div class="v orange">${fmtNum(s.rev)}</div><div class="l">需复核</div></div>
+        <div class="stat"><div class="v orange" id="og-rev-num">${fmtNum(s.rev)}</div><div class="l">需复核</div></div>
         <div class="stat"><div class="v ai">${fmtNum(s.ai)}</div><div class="l">已 AI 整理</div></div>
         <div class="stat"><div class="v">${fmtNum(s.ocr)}</div><div class="l">图片 / 扫描件已识别</div></div>
         <div class="stat click" id="og-err" title="在“索引”页查看读取失败的文件"><div class="v red">${fmtNum(s.err)}</div><div class="l">读取失败</div></div>
@@ -988,9 +1087,9 @@ async function pageOrganize() {
           <span class="spacer"></span><span class="muted small">今天已用：${fmtNum(st.usage_today.calls)} 次 · ${fmtNum(st.usage_today.tokens)} token · 约 ${(st.usage_today.cost || 0).toFixed(2)} 元</span>
           <button class="btn ghost sm" onclick="go('settings',{tab:'limit'})">用量与限额</button></div>
           <div class="hint">只发送识别出的文字（每个文件最多 ${esc(S.cfg ? S.cfg.ai_max_chars : 3000)} 字，身份证号、手机号等先隐藏），原始文件和图片不会上传，也不会被修改。</div></div></div>
-      <div class="card"><div class="card-h"><h3>重复文件</h3><span class="sub">内容完全一样的文件（不只是名字一样）</span>
-        <div class="r"><button class="btn sm" id="og-dup">${icon("search", "s")}查找重复文件</button></div></div>
-        <div class="card-b" id="og-dup-body"><div class="muted small">比较已索引文件的内容，找出完全相同的副本，看看哪些可以清理。觅文只列出来，<b>不会删除或移动任何文件</b>，要不要清理由你决定。</div></div></div>
+      <div class="card"><div class="card-h"><h3>重复文件</h3><span class="sub">内容完全一样的文件（不同文件夹、不同名字也能认出）</span>
+        <div class="r"><button class="btn sm" id="og-dup">${icon("search", "s")}立即复核</button></div></div>
+        <div class="card-b" id="og-dup-body"><div class="muted small">索引或手动重新索引后会自动复核。你可以按建议勾选多余副本，<b>人工确认后移到系统回收站</b>（可随时还原），不会直接删除。</div></div></div>
       <div class="card"><div class="card-h"><h3>需复核的文件</h3><span class="sub">图片或扫描件识别把握不大、没识别出字，或你手动标记的</span>
         <div class="r"><div class="seg" id="og-mode"><button data-m="folder">按文件夹</button><button data-m="file">逐个看</button></div></div></div>
         <div class="card-b" id="og-folders"></div>
@@ -998,10 +1097,23 @@ async function pageOrganize() {
     </div></div>`;
   $("#og-err").onclick = () => go("index", { errors: true });
   $("#og-rev").onclick = () => aiOrganize("review");
-  $("#og-dup").onclick = findDupes;
+  $("#og-dup").onclick = () => findDupes(true);
   $("#og-all").onclick = () => aiOrganize("all");
   $$("#og-mode button").forEach((b) => (b.onclick = () => { S.revMode = b.dataset.m; reviewMode(); }));
   reviewMode();
+  api("dup_status").then((r) => { if (r && r.checked && $("#og-dup-body")) renderDupes(r); });
+}
+
+function syncOrganizeStats() {
+  const s = (S.st && S.st.stats) || {};
+  const rev = s.rev || 0;
+  const num = $("#og-rev-num");
+  if (num) num.textContent = fmtNum(rev);
+  const btn = $("#og-rev");
+  if (btn) {
+    btn.disabled = !(S.st && S.st.ai_ready && rev);
+    btn.innerHTML = `${icon("spark", "s")}整理需复核的文件（${fmtNum(rev)}）`;
+  }
 }
 
 async function reviewMode() {
@@ -1067,11 +1179,13 @@ async function finishReview(p) {
   const x = await api("review_finish", p);
   if (x.error) return toast(x.error, "err");
   await refreshState();
+  syncOrganizeStats();
   await renderReviewFolders();
   toastAction(`${fmtNum(x.count)} 个文件已结束复核${x.named ? `，其中 ${fmtNum(x.named)} 个起了名称` : ""}`, "撤销", async () => {
     const u = await api("review_undo");
     toast(`已恢复 ${fmtNum(u.count)} 个文件`, "ok");
     await refreshState();
+    syncOrganizeStats();
     if (S.page === "organize" && (S.revMode || "folder") === "folder") renderReviewFolders();
   });
 }
@@ -1108,18 +1222,144 @@ function reviewFolderBody(body, f) {
   more();
 }
 
-async function findDupes() {
+async function findDupes(force = false) {
   const box = $("#og-dup-body"), btn = $("#og-dup");
+  if (!box || !btn) return;
   btn.disabled = true;
   box.innerHTML = `<div class="row"><span class="spin s"></span><span class="muted small">正在比较文件内容…（文件多时要一两分钟）</span></div>`;
-  const r = await api("find_duplicates");
+  const r = await api("find_duplicates", !!force);
   btn.disabled = false;
   if (r.error) { box.innerHTML = `<div class="red small">${esc(r.error)}</div>`; return; }
-  if (!r.groups.length) { box.innerHTML = `<div class="muted small">${icon("check", "s green")} 没有找到内容重复的文件（用时 ${r.secs} 秒）。</div>`; return; }
-  box.innerHTML = `<div class="small" style="margin-bottom:8px">找到 <b>${fmtNum(r.groups.length)}</b> 组、共 ${fmtNum(r.files)} 个文件内容重复，每组只留一份的话可以省出 <b>${fmtMB(r.total_waste)}</b>。觅文不会改动任何文件。</div>
-    <div class="dup-list">${r.groups.map((g) => `<div class="dup-g"><div class="dup-h"><b>${g.count} 份</b><span class="muted small">每份 ${fmtMB(g.size)} · 可省 ${fmtMB(g.waste)}</span></div>
-      ${g.files.map((f) => `<div class="dup-f" title="${esc(f.path)}"><span class="nm">${esc(f.name)}</span><span class="muted small path">${esc(f.path)}</span>
-        <button class="btn sm ghost" data-reveal="${f.id}">打开所在位置</button></div>`).join("")}</div>`).join("")}</div>`;
+  renderDupes(r);
+}
+
+function renderDupes(r) {
+  const box = $("#og-dup-body");
+  if (!box) return;
+  const igHint = r.ignored ? ` <button class="btn sm ghost" id="dup-unignore">恢复已忽略的 ${fmtNum(r.ignored)} 组</button>` : "";
+  if (!r.groups || !r.groups.length) {
+    box.innerHTML = `<div class="row wrap"><div class="muted small">${icon("check", "s green")} 没有需要复核的重复文件${r.secs != null ? `（用时 ${r.secs} 秒）` : ""}。</div>${igHint}</div>`;
+    if ($("#dup-unignore")) $("#dup-unignore").onclick = async () => {
+      const nr = await api("dup_clear_ignored");
+      if (nr && !nr.error) renderDupes(nr);
+    };
+    return;
+  }
+  const keep = new Map();
+  r.groups.forEach((g) => keep.set(g.hash, g.recommended_id));
+  const trashed = new Set();
+  const trashName = S.isMac ? "废纸篓" : "回收站";
+
+  box.innerHTML = `<div class="small" style="margin-bottom:8px">找到 <b>${fmtNum(r.groups.length)}</b> 组、共 ${fmtNum(r.files)} 个文件内容重复，每组只留一份可省 <b>${fmtMB(r.total_waste)}</b>${r.checked_at ? ` <span class="muted">（复核于 ${esc(r.checked_at)}）</span>` : ""}。</div>
+    <div class="row wrap dup-bar">
+      <button class="btn sm" id="dup-pick-rec">一键按建议选中多余副本</button>
+      <button class="btn sm ghost" id="dup-pick-none">取消全选</button>
+      <button class="btn sm danger" id="dup-trash" disabled>移到${trashName}</button>
+      <span class="spacer"></span>${igHint}
+    </div>
+    <div class="dup-list">${r.groups.map((g, gi) => `<div class="dup-g" data-gi="${gi}" data-hash="${esc(g.hash)}">
+      <div class="dup-h"><b>${g.count} 份</b><span class="muted small">每份 ${fmtMB(g.size)} · 可省 ${fmtMB(g.waste)} · 建议理由：${esc(g.reason || "默认")}</span>
+        <span class="spacer"></span><button class="btn sm ghost" data-ignore="${esc(g.hash)}" title="以后不再提示这组">忽略这组</button></div>
+      ${g.files.map((f) => {
+        const isRec = f.id === g.recommended_id;
+        return `<div class="dup-f ${isRec ? "keep" : ""}" data-fid="${f.id}" data-size="${g.size}" title="${esc(f.path)}">
+          <label class="dup-keep" title="保留这一份"><input type="radio" name="dup-k-${gi}" value="${f.id}" ${isRec ? "checked" : ""}><span>${isRec ? `<span class="pill ok">建议保留</span>` : "保留"}</span></label>
+          <label class="dup-del" title="勾选以移到${trashName}"><input type="checkbox" data-del="${f.id}" ${isRec ? "disabled" : ""}></label>
+          <span class="nm">${esc(f.name)}</span><span class="muted small path">${esc(f.path)}</span>
+          <button class="btn sm ghost" data-reveal="${f.id}">打开位置</button></div>`;
+      }).join("")}</div>`).join("")}</div>`;
+
+  const syncTrashBtn = () => {
+    const ids = [...trashed];
+    let bytes = 0;
+    ids.forEach((id) => {
+      const el = $(`.dup-f[data-fid="${id}"]`, box);
+      if (el) bytes += Number(el.dataset.size || 0);
+    });
+    const b = $("#dup-trash");
+    b.disabled = !ids.length;
+    b.textContent = ids.length ? `移到${trashName}（${fmtNum(ids.length)} 个，可省 ${fmtMB(bytes)}）` : `移到${trashName}`;
+  };
+
+  $$(".dup-g", box).forEach((gel) => {
+    const g = r.groups[+gel.dataset.gi];
+    $$(`input[type="radio"]`, gel).forEach((rad) => {
+      rad.onchange = () => {
+        const kid = +rad.value;
+        keep.set(g.hash, kid);
+        $$(".dup-f", gel).forEach((fel) => {
+          const fid = +fel.dataset.fid;
+          const isKeep = fid === kid;
+          fel.classList.toggle("keep", isKeep);
+          const chk = $(`input[data-del="${fid}"]`, fel);
+          chk.disabled = isKeep;
+          if (isKeep) { chk.checked = false; trashed.delete(fid); }
+        });
+        syncTrashBtn();
+      };
+    });
+    $$(`input[data-del]`, gel).forEach((chk) => {
+      chk.onchange = () => {
+        const fid = +chk.dataset.del;
+        if (chk.checked) trashed.add(fid); else trashed.delete(fid);
+        syncTrashBtn();
+      };
+    });
+  });
+
+  $("#dup-pick-rec").onclick = () => {
+    r.groups.forEach((g, gi) => {
+      const kid = keep.get(g.hash);
+      const gel = $(`.dup-g[data-gi="${gi}"]`, box);
+      if (!gel) return;
+      g.files.forEach((f) => {
+        const chk = $(`input[data-del="${f.id}"]`, gel);
+        if (!chk) return;
+        const sel = f.id !== kid;
+        chk.checked = sel;
+        if (sel) trashed.add(f.id); else trashed.delete(f.id);
+      });
+    });
+    syncTrashBtn();
+  };
+  $("#dup-pick-none").onclick = () => {
+    $$(`input[data-del]`, box).forEach((c) => { c.checked = false; });
+    trashed.clear();
+    syncTrashBtn();
+  };
+  $("#dup-trash").onclick = async () => {
+    const ids = [...trashed];
+    if (!ids.length) return;
+    let bytes = 0;
+    ids.forEach((id) => {
+      const el = $(`.dup-f[data-fid="${id}"]`, box);
+      if (el) bytes += Number(el.dataset.size || 0);
+    });
+    const ok = await confirmBox(
+      `移到${trashName}`,
+      `把选中的 <b>${fmtNum(ids.length)}</b> 个多余副本移到系统${trashName}（预计可省 <b>${fmtMB(bytes)}</b>）？<br><span class="muted small">每组都会保留你选中的那一份；移到${trashName}的文件随时可以还原。</span>`,
+      `确认移到${trashName}`,
+      "danger",
+    );
+    if (!ok) return;
+    const res = await api("dup_trash", ids);
+    if (res.error) return toast(res.error, "err", 5000);
+    const msg = `已把 ${fmtNum(res.trashed)} 个重复文件移到${trashName}（可省 ${fmtMB(res.freed || 0)}）`
+      + (res.failed && res.failed.length ? `，失败 ${res.failed.length} 个` : "");
+    toast(msg, res.failed && res.failed.length ? "err" : "ok", 5000);
+    await refreshState();
+    syncOrganizeStats();
+    const st = await api("dup_status");
+    if (st && st.checked) renderDupes(st);
+  };
+  $$("[data-ignore]", box).forEach((b) => (b.onclick = async () => {
+    const nr = await api("dup_ignore", b.dataset.ignore);
+    if (nr && !nr.error) { toast("已忽略该组重复文件", "ok"); renderDupes(nr); }
+  }));
+  if ($("#dup-unignore")) $("#dup-unignore").onclick = async () => {
+    const nr = await api("dup_clear_ignored");
+    if (nr && !nr.error) renderDupes(nr);
+  };
   $$("[data-reveal]", box).forEach((b) => (b.onclick = async () => {
     const x = await api("open", b.dataset.reveal, "reveal");
     if (x.error) toast(x.error, "err");
@@ -1264,7 +1504,7 @@ async function pageIndex(opt = {}) {
   renderIndexLive();
   renderErrors().then(() => { if (opt.errors && $("#ix-err")) $("#ix-err").scrollIntoView({ behavior: calm() ? "auto" : "smooth", block: "start" }); });
   clearInterval(S.ixTimer);
-  S.ixTimer = setInterval(renderIndexLive, 1000);
+  S.ixTimer = setInterval(() => { if (!document.hidden) renderIndexLive(); }, 1000);
   $("#fd-force").onclick = async () => {
     if (!(await confirmBox("重新读取全部内容", "将按当前的过滤和 OCR 设置重新读取所有文件（内容没变的文件，AI 整理结果会保留）。文件多时需要较长时间，可随时停止。", "开始"))) return;
     const x = await api("index_now", true, true); if (x.error) toast(x.error, "err"); refreshState(); renderIndexLive();
@@ -1377,7 +1617,10 @@ function jobInfoHtml(j, full) {
     <div class="muted small">${fmtNum((s.n || 0) - (s.dirs || 0))} 个文件 · ${fmtNum(s.content)} 个可搜内容${j.last_time ? ` · 上次全面检查 ${esc(j.last_time)}` : ""}${j.watching ? " · 实时监控中" : ""}</div></div></div>`;
   if (last) {
     const ls = last.stats || {};
-    html += `<div class="ix-sec">上次更新${last.phase === "stopped" ? "（中途停止）" : ""}：用时 ${fmtDur(last.elapsed)}${last.total ? `，读取了 ${fmtNum(last.done)} 个文件、${fmtChars(ls.chars)}` : ""}${ls.ocr_skipped ? `，${fmtNum(ls.ocr_skipped)} 个因名称已说明内容跳过 OCR` : ""}</div>${statNums(last, full)}`;
+    const sk = last.skipped || {};
+    const skTotal = (sk.exclude_dir || 0) + (sk.hidden_dir || 0) + (sk.hidden_file || 0) + (sk.symlink || 0) + (sk.temp_file || 0);
+    const skLine = full && skTotal ? `<div class="muted small" style="margin-top:6px">按规则跳过：排除目录 ${fmtNum(sk.exclude_dir || 0)} 个 · 隐藏目录 ${fmtNum(sk.hidden_dir || 0)} 个 · 隐藏/系统文件 ${fmtNum(sk.hidden_file || 0)} 个 · 临时文件 ${fmtNum(sk.temp_file || 0)} 个 · 符号链接 ${fmtNum(sk.symlink || 0)} 个${(sk.samples || []).length ? `（示例：${esc(sk.samples.slice(0, 6).join("、"))}）` : ""}</div>` : "";
+    html += `<div class="ix-sec">上次更新${last.phase === "stopped" ? "（中途停止）" : ""}：用时 ${fmtDur(last.elapsed)}${last.total ? `，读取了 ${fmtNum(last.done)} 个文件、${fmtChars(ls.chars)}` : ""}${ls.ocr_skipped ? `，${fmtNum(ls.ocr_skipped)} 个因名称已说明内容跳过 OCR` : ""}</div>${statNums(last, full)}${skLine}`;
     if (full && (last.recent || []).length) html += `<div class="ix-sec">上次读取的文件${last.done > last.recent.length ? `（最后 ${last.recent.length} 个）` : ""}</div><div class="ix-scroll">${last.recent.map((c) => `<div class="ix-row" title="${esc(c.path)}">${c.method === "error" ? icon("alert", "s red") : icon("check", "s green")}<span class="nm">${esc(c.name)}</span><span class="muted t">${esc(c.time || "")} · ${esc(c.method === "error" ? c.note : c.how)}</span></div>`).join("")}</div>`;
   }
   if (!full && (j.activity || []).length) {
@@ -1431,7 +1674,7 @@ function showPop() {
   if (!pop.hidden) return;
   pop.hidden = false;
   renderPop();
-  S.popTimer = setInterval(renderPop, 1000);
+  S.popTimer = setInterval(() => { if (!document.hidden) renderPop(); }, 1000);
 }
 function hidePop(now) {
   clearTimeout(S.popHide);
@@ -1528,6 +1771,7 @@ function setGeneral(body) {
       <div style="margin-top:10px">${fieldHtml(["smart_speed", "bool", "智能调速", "你正在用键盘鼠标（最近 2 分钟内），或笔记本在用电池时，自动按“省力”跑；你离开电脑后再提速"])}</div>
     </div></div>
     <div class="card" id="hkCard" hidden></div>
+    <div class="card" id="autoStartCard" hidden></div>
     <div class="card"><div class="card-h"><h3>图片和扫描件的文字识别（OCR）</h3></div><div class="card-b">
       <div id="compBox"></div>
       <label class="radio-line"><input type="radio" name="ocr_mode" value="smart" ${(S.cfg.ocr_mode || "smart") === "smart" ? "checked" : ""}>
@@ -1562,6 +1806,25 @@ function setGeneral(body) {
   renderUpdate();
   renderComponents();
   renderHotkey();
+  renderAutostart();
+}
+
+async function renderAutostart() {
+  const card = $("#autoStartCard");
+  if (!card) return;
+  const info = await api("autostart_info");
+  if (!info || !info.supported) { card.hidden = true; return; }
+  card.hidden = false;
+  card.innerHTML = `<div class="card-h"><h3>开机自动启动</h3></div><div class="card-b">
+    <label class="switch"><input type="checkbox" id="as-toggle" ${info.enabled ? "checked" : ""}><span class="tg"></span>
+    <span class="lb">开机后自动在后台启动觅文（按全局快捷键秒开，不弹出窗口打扰）</span></label>
+    <div class="hint">只影响当前用户；Windows 写入用户启动项，Mac 写入 LaunchAgents，Linux 写入 ~/.config/autostart。</div>
+  </div>`;
+  $("#as-toggle").onchange = async (e) => {
+    const r = await api("autostart_set", e.target.checked);
+    if (r && r.error) { toast(r.error, "err", 5000); e.target.checked = !e.target.checked; return; }
+    toast(r.enabled ? "已开启开机自启" : "已关闭开机自启", "ok");
+  };
 }
 
 // ---------- 全局快捷键（Windows） ----------
@@ -1673,7 +1936,19 @@ async function renderUpdate(fresh = false) {
   }
   box.innerHTML = `<div class="muted small" style="margin-bottom:8px">当前版本：<b>v${esc(u.current)}</b></div>${main}
     ${u.error ? `<div class="small" style="color:var(--red);margin-top:8px">${esc(u.error)}</div>` : ""}
-    <small class="muted" style="display:block;margin-top:8px">只连接 GitHub 和 Gitee 查看觅文的正式版本，自动从更快的一边下载，不上传任何文件或个人信息；下载的安装包会核对校验值，对不上不会安装。</small>`;
+    <div style="margin-top:14px;padding-top:12px;border-top:1px dashed var(--line)">
+      <div class="row wrap" style="gap:8px;align-items:center">
+        <b class="small">手动选择版本与下载源</b>
+        <select class="input sm" id="updSrc" style="width:auto">
+          <option value="auto">来源：GitHub + Gitee</option>
+          <option value="github">来源：仅 GitHub</option>
+          <option value="gitee">来源：仅 Gitee</option>
+        </select>
+        <button class="btn sm" id="updLoadList">拉取版本列表</button>
+      </div>
+      <div id="updCustom" style="margin-top:8px"></div>
+    </div>
+    <small class="muted" style="display:block;margin-top:8px">只连接 GitHub 和 Gitee 查看觅文的正式版本，默认自动从更快的一边下载，也可手动指定来源、版本、安装包和连接方式；下载的安装包会核对校验值，对不上不会安装。</small>`;
   const on = (id, f) => { const b = $("#" + id); if (b) b.onclick = f; };
   on("updCheck", async (ev) => {
     ev.target.disabled = true; ev.target.innerHTML = `<span class="spin s"></span> 正在检查…`;
@@ -1686,6 +1961,68 @@ async function renderUpdate(fresh = false) {
   on("updPage", () => api("update_open_page"));
   on("updNotes", showUpdateNotes);
   on("updInstall", installUpdate);
+  if (S.updList && S.updList.src) $("#updSrc").value = S.updList.src;
+  const drawCustom = () => {
+    const c = $("#updCustom");
+    if (!c || !S.updList || !S.updList.rels) return;
+    const rels = S.updList.rels;
+    if (!rels.length) { c.innerHTML = `<div class="muted small">没有拉取到可用版本。</div>`; return; }
+    c.innerHTML = `<div class="row wrap" style="gap:8px;align-items:center">
+      <select class="input sm" id="updVer" style="width:auto"></select>
+      <select class="input sm" id="updAsset" style="width:auto;max-width:300px"></select>
+      <select class="input sm" id="updMode" style="width:auto">
+        <option value="auto">连接：自动选最快</option>
+        <option value="github">连接：直连 GitHub</option>
+        <option value="gitee">连接：直连 Gitee</option>
+        <option value="browser">连接：浏览器下载</option>
+      </select>
+      <button class="btn primary sm" id="updCustomGet">下载此版本</button>
+      <button class="btn sm ghost" id="updCustomPage">打开发布页</button>
+    </div><div id="updCustomHint" class="muted small" style="margin-top:6px"></div>`;
+    const verSel = $("#updVer"), assetSel = $("#updAsset"), modeSel = $("#updMode"), hint = $("#updCustomHint");
+    verSel.innerHTML = rels.map((r, i) => `<option value="${esc(r.tag)}">${esc(r.tag)}${i === 0 ? "（最新）" : ""} · ${esc(r.published)} · ${esc(r.sources.join("/"))}</option>`).join("");
+    const fillAssets = () => {
+      const rel = rels.find((r) => r.tag === verSel.value) || rels[0];
+      assetSel.innerHTML = rel.assets.length
+        ? rel.assets.map((a) => {
+            const label = a.name.includes("Online-Setup") ? "（在线版）" : a.name.includes("Windows-Setup") ? "（完整版）"
+              : a.name.includes("AppleSilicon") ? "（Mac Apple 芯片）" : a.name.includes("Intel") ? "（Mac Intel）" : "";
+            const avail = (a.urls || []).map((x) => x[0]).join("/");
+            return `<option value="${esc(a.name)}" ${a.name === rel.recommended ? "selected" : ""}>${esc(a.name)}${label}${a.size ? " · " + fmtMB(a.size) : ""}${avail ? " [" + esc(avail) + "]" : ""}</option>`;
+          }).join("")
+        : `<option value="">（此版本没有安装包）</option>`;
+      const a = rel.assets.find((x) => x.name === assetSel.value);
+      hint.textContent = a ? `可选连接：${(a.urls || []).map((x) => x[0]).join(" / ")}${a.sha256 ? " · 含 SHA-256 校验" : " · 无校验值"}` : "";
+      $("#updCustomGet").disabled = !a || u.state === "downloading";
+    };
+    verSel.onchange = fillAssets;
+    assetSel.onchange = fillAssets;
+    modeSel.onchange = () => {
+      $("#updCustomGet").textContent = modeSel.value === "browser" ? "浏览器下载" : "下载此版本";
+    };
+    fillAssets();
+    $("#updCustomGet").onclick = async () => {
+      const src = $("#updSrc").value;
+      const res = await api("update_download_custom", verSel.value, assetSel.value, src, modeSel.value);
+      if (res && res.error) return toast(res.error, "err", 5000);
+      if (res && res.browser) return toast("已在浏览器中打开下载链接", "ok");
+      renderUpdate();
+    };
+    $("#updCustomPage").onclick = () => {
+      const rel = rels.find((r) => r.tag === verSel.value) || rels[0];
+      if (rel && rel.page) api("update_open_url", rel.page);
+    };
+  };
+  on("updLoadList", async (ev) => {
+    const src = $("#updSrc").value;
+    ev.target.disabled = true; ev.target.innerHTML = `<span class="spin s"></span> 正在拉取…`;
+    const r = await api("update_releases", src);
+    ev.target.disabled = false; ev.target.textContent = "拉取版本列表";
+    if (!r || r.error) return toast((r && r.error) || "拉取失败", "err", 5000);
+    S.updList = { src, rels: r.releases };
+    drawCustom();
+  });
+  drawCustom();
   clearTimeout(S.updTimer);
   if (u.state === "downloading") S.updTimer = setTimeout(renderUpdate, 700);
   renderUpdBadge();
@@ -2092,6 +2429,10 @@ async function pollEvents() {
     } else if (e.type === "update_failed") {
       toast(e.text, "err", 6000);
       if (S.page === "settings") renderUpdate();
+    } else if (e.type === "dupes_updated") {
+      needState = true;
+      toast(`复核发现 ${fmtNum(e.groups)} 组重复文件（可省 ${fmtMB(e.waste || 0)}）`, "ok", 5000);
+      if (S.page === "organize") api("dup_status").then((r) => { if (r && r.checked) renderDupes(r); });
     } else if (e.type === "live") {
       needState = true;
       S.lastLive = `${e.time} 更新：${(e.paths || []).slice(0, 2).join("、")}`;
@@ -2114,6 +2455,7 @@ document.addEventListener("keydown", (e) => {
   if (inInput) return;
   const v = S.views[S.page];
   if (!v) return;
+  if (mod && e.key.toLowerCase() === "a" && v && v.selectAll) { e.preventDefault(); v.selectAll(); return; }
   if (e.key === "ArrowDown") { e.preventDefault(); v.move(1); }
   else if (e.key === "ArrowUp") { e.preventDefault(); v.move(-1); }
   else if (mod && e.key.toLowerCase() === "c" && v.sel != null) {
@@ -2131,6 +2473,21 @@ async function boot() {
   if (started) return;
   started = true;
   $$("#nav a").forEach((a) => (a.onclick = () => go(a.dataset.page)));
+  const applySide = (mini) => {
+    $("#app").classList.toggle("side-mini", !!mini);
+    const t = $("#side-toggle");
+    if (t) t.textContent = mini ? "›" : "‹";
+  };
+  let mini = false;
+  try { mini = localStorage.getItem("miwen.side_mini") === "1"; } catch (e) {}
+  applySide(mini);
+  const toggleSide = () => {
+    mini = !$("#app").classList.contains("side-mini");
+    applySide(mini);
+    try { localStorage.setItem("miwen.side_mini", mini ? "1" : "0"); } catch (e) {}
+  };
+  if ($("#side-toggle")) $("#side-toggle").onclick = toggleSide;
+  if ($("#side-logo")) $("#side-logo").onclick = () => { if ($("#app").classList.contains("side-mini")) toggleSide(); };
   bindStatusCard();
   await api("startup");
   await refreshState();
@@ -2142,7 +2499,7 @@ async function boot() {
   else if (pg === "search" && arg) go("search", { q: decodeURIComponent(arg) });
   else if (pg) go(pg);
   else go("search");
-  setInterval(pollEvents, 500);
+  setInterval(() => { if (!document.hidden) pollEvents(); }, 500);
   setInterval(() => { if (!document.hidden && !S.st.busy && !stateBusy) refreshState(); }, 5000)   /* 上一次还没回来就不再叠加；窗口收起来时不用刷新 */;
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { pollEvents(); if (!stateBusy) refreshState(); } });
 }

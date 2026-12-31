@@ -169,7 +169,7 @@ class DB:
         db.path, db.migrated, db.has_fts = path, False, True
         db.conn = sqlite3.connect(path, timeout=30, check_same_thread=False, detect_types=sqlite3.PARSE_DECLTYPES)
         db.conn.row_factory = sqlite3.Row
-        db.conn.execute("PRAGMA cache_size=-65536")
+        db.conn.execute("PRAGMA cache_size=-32768")      # 只读搜索连接：上限 32 MB，空闲时会 shrink_memory 释放
         db.conn.execute("PRAGMA query_only=1")
         db.conn.create_function("unz", 1, unzip_text, deterministic=True)
         db.conn.create_function("snip", 5, _snip, deterministic=True)
@@ -182,7 +182,7 @@ class DB:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
-        self.conn.execute("PRAGMA cache_size=-65536")
+        self.conn.execute("PRAGMA cache_size=-16384")    # 写入连接：上限 16 MB（原来每个连接 64 MB，多个连接闲置时占很多内存）
         self.conn.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
         self.conn.create_function("unz", 1, unzip_text, deterministic=True)
         self.conn.create_function("snip", 5, _snip, deterministic=True)
@@ -322,6 +322,13 @@ class DB:
         self.conn.commit()
         self.conn.execute("VACUUM")
         self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    def shrink(self):
+        """尽量把 SQLite 缓存的空闲页还给操作系统（隐藏到后台或索引完成后调用）。"""
+        try:
+            self.conn.execute("PRAGMA shrink_memory")
+        except Exception:
+            pass
 
     def close(self):
         self.conn.close()
@@ -479,13 +486,13 @@ class DB:
     def stats(self):
         r = self.conn.execute(
             "SELECT COUNT(*) n, SUM(kind='文件夹') dirs, SUM(method IN ('ocr','mixed')) ocr,"
-            " SUM(method IN ('text','ocr','mixed')) content, SUM(needs_review) rev,"
+            " SUM(method IN ('text','ocr','mixed')) content, SUM(needs_review=1 AND kind!='文件夹') rev,"
             " SUM(ai_at IS NOT NULL) ai, SUM(method='error') err FROM files").fetchone()
         return {k: (r[k] or 0) for k in ("n", "dirs", "ocr", "content", "rev", "ai", "err")}
 
     def ids_needing_ai(self, only_review=True, skip_exts=()):
         if only_review:
-            q = "SELECT id, ext FROM files WHERE needs_review=1 ORDER BY mtime DESC"
+            q = "SELECT id, ext FROM files WHERE needs_review=1 AND kind!='文件夹' ORDER BY mtime DESC"
         else:
             q = ("SELECT id, ext FROM files WHERE ai_at IS NULL AND method IN ('text','ocr','mixed')"
                  " AND content IS NOT NULL AND length(content)>0 ORDER BY mtime DESC")
@@ -585,6 +592,24 @@ class DB:
                 parts.append("f.mtime<?")
                 p.append(hi)
             c = "(" + (" AND ".join(parts) or "1") + ")"
+        elif k == "parent":
+            pv = v.replace("\\", "/").rstrip("/")
+            pat = _like_escape(pv) + "/%"
+            sub = _like_escape(pv) + "/%/%"
+            c, p = ("(replace(f.path, '\\', '/') LIKE ? ESCAPE '\\' AND replace(f.path, '\\', '/') NOT LIKE ? ESCAPE '\\')",
+                    [pat, sub])
+        elif k == "depth":
+            op, n = v
+            sql_op = {"<=": "<=", ">=": ">=", "<": "<", ">": ">", "=": "="}[op]
+            c, p = ("(length(replace(f.path,'\\','/')) - length(replace(replace(f.path,'\\','/'),'/',''))) %s ?" % sql_op, [int(n)])
+        elif k == "empty":
+            c, p = "((f.kind!='文件夹' AND COALESCE(f.size,0)=0) OR (f.kind='文件夹' AND NOT EXISTS (SELECT 1 FROM files c WHERE replace(c.path,'\\','/') LIKE replace(f.path,'\\','/') || '/%')))", []
+        elif k == "dupe":
+            ids = list(getattr(self, "_dupe_ids", ()) or ())
+            if ids:
+                c, p = "f.id IN (%s)" % ",".join("?" * len(ids)), ids
+            else:
+                c, p = "0", []
         elif k == "review":
             c, p = "f.needs_review=1", []
         elif k == "ai":

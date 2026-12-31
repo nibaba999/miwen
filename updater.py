@@ -20,9 +20,11 @@ import urllib.request
 
 REPO = "nibaba999/miwen"
 API = "https://api.github.com/repos/%s/releases/latest" % REPO
+API_LIST = "https://api.github.com/repos/%s/releases?per_page=20" % REPO
 PAGE = "https://github.com/%s/releases/latest" % REPO
 GITEE_REPO = "general-he/miwen"
 GITEE_API = "https://gitee.com/api/v5/repos/%s/releases/latest" % GITEE_REPO
+GITEE_API_LIST = "https://gitee.com/api/v5/repos/%s/releases?per_page=20" % GITEE_REPO
 GITEE_PAGE = "https://gitee.com/%s/releases" % GITEE_REPO
 SUMS = "SHA256SUMS.txt"
 PROBE_BYTES, PROBE_SECS = 256 * 1024, 8
@@ -200,12 +202,132 @@ class Cancelled(UpdateError):
     pass
 
 
-def download(asset, dest_dir, progress=None, stop=None):
-    """从更快的一边下载安装包，失败就换另一边；校验通过返回文件路径。"""
+def fetch_list(api):
+    """读取一个发布页上的正式版列表（最多 20 个）。"""
+    with _open(api) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    return [d for d in (data if isinstance(data, list) else []) if d.get("tag_name") and not d.get("draft") and not d.get("prerelease")]
+
+
+def list_releases(source="auto"):
+    """按来源列出可选版本及各自安装包。source: 'auto' | 'github' | 'gitee'。"""
+    source = (source or "auto").lower()
+    want = []
+    if source in ("auto", "github"):
+        want.append(("GitHub", API_LIST))
+    if source in ("auto", "gitee"):
+        want.append(("Gitee", GITEE_API_LIST))
+    got, errs = {}, {}
+
+    def ask(name, api):
+        try:
+            got[name] = fetch_list(api)
+        except Exception as e:
+            errs[name] = str(getattr(e, "reason", None) or e)
+    ts = [threading.Thread(target=ask, args=x, daemon=True) for x in want]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(25)
+    if not got:
+        raise UpdateError("连不上 %s（%s）。可以切换连接方式或稍后再试。" % (" / ".join(w[0] for w in want), next(iter(errs.values()), "没有回应")))
+
+    merged = {}
+    for src, items in got.items():
+        for d in items:
+            tag = d["tag_name"]
+            entry = merged.setdefault(tag, {
+                "tag": tag,
+                "name": d.get("name") or tag,
+                "published": (d.get("published_at") or d.get("created_at") or "")[:10],
+                "notes": d.get("body") or "",
+                "page": d.get("html_url") or (GITEE_PAGE if src == "Gitee" else PAGE),
+                "sources": [],
+                "_raw": {},
+            })
+            if src not in entry["sources"]:
+                entry["sources"].append(src)
+            entry["_raw"][src] = d
+            if src == "GitHub" and d.get("html_url"):
+                entry["page"] = d["html_url"]
+
+    suf = asset_suffix()
+    sufs = (suf,) if isinstance(suf, str) else tuple(suf)
+    out = []
+    for tag in sorted(merged, key=parse_version, reverse=True):
+        entry = merged[tag]
+        gh = entry["_raw"].get("GitHub")
+        ge = entry["_raw"].get("Gitee")
+        assets = {}
+        if gh:
+            for a in gh.get("assets") or []:
+                nm, url = a.get("name") or "", a.get("browser_download_url") or ""
+                if not nm or not url or nm == SUMS:
+                    continue
+                dig = a.get("digest") or ""
+                assets[nm] = {
+                    "name": nm,
+                    "size": a.get("size") or 0,
+                    "sha256": dig.split(":", 1)[1].lower() if dig.startswith("sha256:") else "",
+                    "urls": [("GitHub", url)],
+                }
+        if ge:
+            sums = None
+            for b in ge.get("assets") or []:
+                nm, url = b.get("name") or "", b.get("browser_download_url") or ""
+                if not nm or not url or nm == SUMS:
+                    continue
+                if nm in assets:
+                    assets[nm]["urls"].append(("Gitee", url))
+                else:
+                    if sums is None:
+                        sums = _read_sums(ge)
+                    sha, sz = sums.get(nm, ("", 0))
+                    assets[nm] = {
+                        "name": nm,
+                        "size": b.get("size") or sz or 0,
+                        "sha256": sha,
+                        "urls": [("Gitee", url)],
+                    }
+        alist = sorted(assets.values(), key=lambda x: (not any(x["name"].endswith(s) for s in sufs if s), x["name"]))
+        rec = ""
+        for s in sufs:
+            hit = next((x["name"] for x in alist if s and x["name"].endswith(s)), "")
+            if hit:
+                rec = hit
+                break
+        out.append({
+            "tag": entry["tag"],
+            "name": entry["name"],
+            "published": entry["published"],
+            "notes": entry["notes"],
+            "page": entry["page"],
+            "sources": sorted(entry["sources"]),
+            "recommended": rec,
+            "assets": alist,
+        })
+    return out
+
+
+def download(asset, dest_dir, progress=None, stop=None, mode="auto"):
+    """按连接方式下载安装包：mode='auto'（测速选最快，失败自动换另一边）| 'github' | 'gitee'。
+    校验通过返回文件路径。"""
     if not asset or not asset.get("urls"):
         raise UpdateError("没有找到适合这台电脑的安装包")
+    mode = (mode or "auto").lower()
+    urls = list(asset["urls"])
+    if mode == "github":
+        urls = [u for u in urls if u[0].lower() == "github"]
+        if not urls:
+            raise UpdateError("这个安装包在 GitHub 上没有地址")
+    elif mode == "gitee":
+        urls = [u for u in urls if u[0].lower() == "gitee"]
+        if not urls:
+            raise UpdateError("这个安装包在 Gitee 上没有地址（超过 100M 或尚未同步）")
+    else:
+        urls = _rank(urls)
     errs = []
-    for name, url in _rank(asset["urls"]):
+    for name, url in urls:
         try:
             return _download(dict(asset, url=url), dest_dir, progress, stop)
         except Cancelled:
