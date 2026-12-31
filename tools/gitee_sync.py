@@ -63,8 +63,8 @@ def push_code(repo, token):
     # postBuffer：整包上传，不用分块传输（数据多时 Gitee 会一直没反应）；低于 1 KB/s 满 60 秒就断开重试
     cmd = ["git", "-c", "credential.helper=", "-c", "credential.helper=" + helper, "-c", "http.postBuffer=524288000",
            "-c", "http.version=HTTP/1.1", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60", "push", "--progress", url]
-    # 先推代码、再推标签：第一次数据多，分两步更容易看出问题
-    for refs in (["HEAD:refs/heads/main"], ["refs/tags/*:refs/tags/*"]):
+    # 先推代码、再推标签：第一次数据多，分两步更容易看出问题；标签加 + 允许重推同号标签
+    for refs in (["HEAD:refs/heads/main"], ["+refs/tags/*:refs/tags/*"]):
         for n in range(1, 4):
             try:
                 if subprocess.run(cmd + refs, env=env, timeout=900).returncode == 0:
