@@ -2501,7 +2501,11 @@ async function boot() {
   else go("search");
   setInterval(() => { if (!document.hidden) pollEvents(); }, 500);
   setInterval(() => { if (!document.hidden && !S.st.busy && !stateBusy) refreshState(); }, 5000)   /* 上一次还没回来就不再叠加；窗口收起来时不用刷新 */;
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) { pollEvents(); if (!stateBusy) refreshState(); } });
+  document.addEventListener("visibilitychange", () => {
+    document.body.classList.toggle("paused", document.hidden);
+    if (!document.hidden) { pollEvents(); if (!stateBusy) refreshState(); }
+  });
+  document.body.classList.toggle("paused", document.hidden);
 }
 
 if (window.WS_DEV) document.addEventListener("DOMContentLoaded", boot);

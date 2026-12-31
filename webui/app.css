@@ -648,8 +648,21 @@ svg.i.red { color: var(--red); } svg.i.green { color: var(--green); }
 .toast.leaving { transform: translateX(20px); transition: opacity .16s, transform .16s; }
 .ctx { animation: pop .14s var(--ease); transform-origin: top left; }
 .status-pop { animation: rise .2s var(--ease); }
-.status-card .dot:not(.off):not(.busy) { animation: breathe 3s ease-in-out infinite; }
-@keyframes breathe { 50% { box-shadow: 0 0 0 5px var(--green-weak); } }
+/* 只用 transform + opacity 实现同样的呼吸光环，避免 box-shadow 每帧重绘拖高 GPU/CPU */
+.status-card .dot { position: relative; }
+.status-card .dot:not(.off):not(.busy)::after {
+  content: ""; position: absolute; inset: 0; border-radius: 50%;
+  background: var(--green); opacity: 0; pointer-events: none;
+  animation: breathe-halo 3.6s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+@keyframes breathe-halo {
+  0%, 100% { transform: scale(1); opacity: 0; }
+  50% { transform: scale(2.15); opacity: .28; }
+}
+
+/* 窗口隐藏到后台时暂停全部动画，配合 TrySuspendAsync 实现后台 0% GPU/CPU */
+body.paused *, body.paused *::before, body.paused *::after { animation-play-state: paused !important; }
 
 /* 系统里关掉了动画效果：不播放进出场动画，只留加载提示 */
 @media (prefers-reduced-motion: reduce) {

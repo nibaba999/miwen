@@ -141,6 +141,31 @@ class Background:
         self.hide()
         return False
 
+    def _suspend_webview(self, suspend):
+        """Windows：隐藏到后台时挂起 WebView2 渲染和 GPU 进程，回到前台立刻恢复。"""
+        if not IS_WIN:
+            return
+        form = getattr(self.win, "native", None)
+        if form is None:
+            return
+        try:
+            import winui
+
+            def work():
+                try:
+                    cwv = form.webview.CoreWebView2
+                    if cwv is None:
+                        return
+                    if suspend:
+                        cwv.TrySuspendAsync()
+                    else:
+                        cwv.Resume()
+                except Exception:
+                    pass
+            winui.on_ui(form, work)
+        except Exception:
+            pass
+
     def hide(self):
         self.hidden = True
         self.b.window_hidden = True
@@ -148,6 +173,7 @@ class Background:
             self.win.hide()
         except Exception:
             pass
+        self._suspend_webview(True)
         trim = getattr(self.b, "trim_memory", None)
         if trim:
             threading.Thread(target=trim, daemon=True, name="miwen-trim").start()
@@ -164,6 +190,7 @@ class Background:
     def show(self):
         self.hidden = False
         self.b.window_hidden = False
+        self._suspend_webview(False)
         form = getattr(self.win, "native", None)
         try:
             if IS_WIN and form is not None:
@@ -188,6 +215,7 @@ class Background:
                 self.hidden = True
                 self.b.window_hidden = True
                 winui.on_ui(form, lambda: form.Hide())
+                self._suspend_webview(True)
                 trim = getattr(self.b, "trim_memory", None)
                 if trim:
                     threading.Thread(target=trim, daemon=True, name="miwen-trim").start()
