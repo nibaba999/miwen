@@ -257,6 +257,7 @@ class Backend:
         self.basket = self._load_basket()
         self._auto_timer = None
         self._dup_cache = None                   # 缓存的重复文件复核结果（不占空闲 CPU）
+        self._dup_running = False                # 后台重复文件复核线程是否在运行
         self.upd = {"state": "idle", "info": None, "done": 0, "total": 0, "path": "", "error": ""}   # 在线更新
         self._upd_stop = False
         self._rel_cache = {}                     # 手动拉取的版本列表缓存 {source: [...]}
@@ -775,14 +776,9 @@ class Backend:
                         st["new"], st["updated"], st["removed"],
                         "，读取失败 %d" % st["errors"] if st["errors"] else "")
                 self._job_done("index", text, stats=st, manual=bool(manual))
-                # 索引 / 手动重新索引后复核重复文件（增量时只看有新文件或同大小的变化，平时不读盘）
+                # 索引完成后异步复核重复文件（独立线程，不拖住索引完成状态、不显示假“索引中”）
                 if not st.get("stopped") and (force or manual or st.get("new") or st.get("updated")):
-                    try:
-                        res = self.find_duplicates(force=bool(force or manual))
-                        if res.get("groups"):
-                            self.emit("dupes_updated", groups=len(res["groups"]), waste=res["total_waste"])
-                    except Exception as e:
-                        diag.error("自动复核重复文件出错", e)
+                    self._schedule_dup_check(force=bool(force or manual))
                 if self.watcher is None and self.settings.get("realtime_watch", True):
                     if self.start_watcher():
                         self._schedule_auto()
@@ -1375,6 +1371,24 @@ class Backend:
         per_ocr = 0.3 if light else 1.2           # 实测：“均衡”档每张图 / 每份扫描件的平均用时（秒）
         secs = ocr * per_ocr + text * 0.05 + files * 0.002
         return {"files": files, "ocr": ocr, "complete": complete, "secs": round(secs)}
+
+    def _schedule_dup_check(self, force=False):
+        """在独立低优先级后台线程复核重复文件，不阻塞索引结束状态。"""
+        if self._dup_running:
+            return
+        self._dup_running = True
+
+        def run():
+            try:
+                indexer.set_low_priority(True)
+                res = self.find_duplicates(force=force)
+                if res.get("groups"):
+                    self.emit("dupes_updated", groups=len(res["groups"]), waste=res["total_waste"])
+            except Exception as e:
+                diag.error("自动复核重复文件出错", e)
+            finally:
+                self._dup_running = False
+        threading.Thread(target=run, daemon=True, name="miwen-dupes").start()
 
     # ================= 重复文件 =================
     def _dup_ignored(self):
