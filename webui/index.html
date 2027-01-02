@@ -17,12 +17,12 @@
     </div>
     <nav class="nav" id="nav">
       <i class="nav-ind" aria-hidden="true"></i>
-      <a data-page="search"><svg class="i"><use href="#i-search"/></svg>搜索</a>
-      <a data-page="basket"><svg class="i"><use href="#i-basket"/></svg>材料篮<span class="badge blue" id="nb-basket" hidden>0</span></a>
-      <a data-page="organize"><svg class="i"><use href="#i-layers"/></svg>复核与整理<span class="badge orange" id="nb-review" hidden>0</span></a>
+      <a data-page="search"><svg class="i i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>搜索</a>
+      <a data-page="basket"><svg class="i i-basket" viewBox="0 0 24 24"><g class="p-handle"><path d="M8 9l3-5M16 9l-3-5"/></g><g class="p-body"><path d="M4 9h16l-1.6 9.6A2 2 0 0 1 16.4 20H7.6a2 2 0 0 1-2-1.4z"/><path d="M9 13v3M15 13v3"/></g></svg>材料篮<span class="badge blue" id="nb-basket" hidden>0</span></a>
+      <a data-page="organize"><svg class="i i-layers" viewBox="0 0 24 24"><path class="p-top" d="M12 3l9 5-9 5-9-5z"/><path class="p-bot" d="M3 13l9 5 9-5"/></svg>复核与整理<span class="badge orange" id="nb-review" hidden>0</span></a>
       <div class="sep"></div>
-      <a data-page="index"><svg class="i"><use href="#i-folder"/></svg>索引</a>
-      <a data-page="settings"><svg class="i"><use href="#i-gear"/></svg>设置</a>
+      <a data-page="index"><svg class="i i-folder" viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/></svg>索引</a>
+      <a data-page="settings"><svg class="i i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>设置</a>
     </nav>
     <div class="grow"></div>
     <div class="status-card" id="status-card" title=""></div>
@@ -74,6 +74,9 @@
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></symbol>
     <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 0 1 4.9.7c0 1.7-2.4 2.3-2.4 3.8M12 17.5h.01"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <clipPath id="clip-globe"><circle cx="12" cy="12" r="8.2"/></clipPath>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18"/></symbol>
+    <symbol id="i-note" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 3v18M11 8h6M11 12h6M11 16h4"/></symbol>
   </defs>
 </svg>
 <script src="app.js"></script>

@@ -6,7 +6,35 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const icon = (n, cls = "") => `<svg class="i ${cls}"><use href="#i-${n}"/></svg>`;
+const ANIM_ICONS = {
+  search: `<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>`,
+  spark: `<path class="p-star-a" d="M12 3l1.9 4.9L19 10l-5.1 2.1L12 17l-1.9-4.9L5 10l5.1-2.1z"/><path class="p-star-b" d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>`,
+  basket: `<g class="p-handle"><path d="M8 9l3-5M16 9l-3-5"/></g><g class="p-body"><path d="M4 9h16l-1.6 9.6A2 2 0 0 1 16.4 20H7.6a2 2 0 0 1-2-1.4z"/><path d="M9 13v3M15 13v3"/></g>`,
+  layers: `<path class="p-top" d="M12 3l9 5-9 5-9-5z"/><path class="p-bot" d="M3 13l9 5 9-5"/>`,
+  folder: `<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/>`,
+  gear: `<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>`,
+  open: `<path class="p-arrow" d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>`,
+  locate: `<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/><circle class="p-pin" cx="12" cy="13.5" r="2.5"/>`,
+  eye: `<g class="p-eye"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></g>`,
+  trash: `<g class="p-lid"><path d="M4 7h16M9 7V4h6v3"/></g><path d="M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/>`,
+  refresh: `<path d="M20 11a8 8 0 0 0-14.9-3.5L4 9M4 4v5h5M4 13a8 8 0 0 0 14.9 3.5L20 15M20 20v-5h-5"/>`,
+  copy: `<path class="p-back" d="M5 15V5a1 1 0 0 1 1-1h10"/><rect class="p-front" x="9" y="9" width="11" height="11" rx="2"/>`,
+  edit: `<path class="p-pen" d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/>`,
+  file: `<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><line class="p-l1" x1="9" y1="13" x2="15" y2="13"/><line class="p-l2" x1="9" y1="17" x2="13.5" y2="17"/>`,
+  note: `<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8.2 3v18"/><line class="p-l1" x1="11.2" y1="8.5" x2="17" y2="8.5"/><line class="p-l2" x1="11.2" y1="12.5" x2="17" y2="12.5"/><line class="p-l3" x1="11.2" y1="16.5" x2="15.2" y2="16.5"/>`,
+  globe: `<circle cx="12" cy="12" r="9"/><path d="M3.3 12h17.4"/><g clip-path="url(#clip-globe)"><g class="p-mer"><ellipse cx="12" cy="12" rx="4.2" ry="9"/><ellipse cx="0" cy="12" rx="4.2" ry="9"/><ellipse cx="24" cy="12" rx="4.2" ry="9"/><line x1="6" y1="3" x2="6" y2="21"/><line x1="18" y1="3" x2="18" y2="21"/></g></g>`,
+  down: `<path class="p-arrow" d="M12 4v12M6 11l6 6 6-6"/><path d="M4 20h16"/>`,
+  up: `<path class="p-arrow" d="M12 19V5M6 11l6-6 6 6"/>`,
+  clock: `<circle cx="12" cy="12" r="9"/><path class="p-hand" d="M12 7v5l3 2"/>`,
+  plus: `<path d="M12 5v14M5 12h14"/>`,
+  x: `<path d="M6 6l12 12M18 6L6 18"/>`,
+  check: `<path class="p-tick" d="M5 12.5l4.5 4.5L19 7.5"/>`,
+  shield: `<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path class="p-tick" d="M9 12l2 2 4-4"/>`,
+  bolt: `<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>`,
+};
+const icon = (n, cls = "") => ANIM_ICONS[n]
+  ? `<svg class="i i-${n} ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ANIM_ICONS[n]}</svg>`
+  : `<svg class="i i-${n} ${cls}"><use href="#i-${n}"/></svg>`;
 const fmtNum = (n) => Number(n || 0).toLocaleString("zh-CN");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -1763,7 +1791,7 @@ const CPU_LEVELS = [
 
 function setGeneral(body) {
   body.innerHTML = `<div class="stack" style="max-width:760px">
-    <div class="card" id="updCard"><div class="card-h"><h3>版本与更新</h3></div><div class="card-b"><span class="muted small">正在读取…</span></div></div>
+    <div class="card" id="updCard"><div class="card-h"><h3>${icon("globe", "s")} 版本与更新</h3></div><div class="card-b"><span class="muted small">正在读取…</span></div></div>
     <div class="card"><div class="card-h"><h3>建索引时占用多少 CPU</h3></div><div class="card-b">
       <div class="cpu-opts">${CPU_LEVELS.map(([k, t, d]) => `<label class="cpu-opt ${(S.cfg.cpu_level || "balanced") === k ? "on" : ""}">
         <input type="radio" name="cpu_level" value="${k}" ${(S.cfg.cpu_level || "balanced") === k ? "checked" : ""}><b>${t}</b><small>${d}</small></label>`).join("")}</div>
@@ -1784,8 +1812,8 @@ function setGeneral(body) {
     <div class="card" id="storageCard"><div class="card-h"><h3>索引存储</h3></div><div class="card-b"><span class="muted small">正在读取…</span></div></div>
     <div class="card"><div class="card-h"><h3>索引与识别</h3></div><div class="card-b">${GENERAL.filter((f) => f[1] === "bool").map((f) => fieldHtml(f)).join("")}</div></div>
     <div class="card"><div class="card-h"><h3>数值</h3></div><div class="card-b grid2">${GENERAL.filter((f) => f[1] !== "bool").map((f) => fieldHtml(f)).join("")}</div></div>
-    <div class="card"><div class="card-h"><h3>遇到问题</h3></div><div class="card-b">
-      <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn" id="diagExport">导出问题报告</button><button class="btn ghost" id="diagLogs">打开日志文件夹</button></div>
+    <div class="card"><div class="card-h"><h3>${icon("note", "s")} 遇到问题</h3></div><div class="card-b">
+      <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn" id="diagExport">${icon("note", "s")} 导出问题报告</button><button class="btn ghost" id="diagLogs">${icon("folder", "s")} 打开日志文件夹</button></div>
       <small class="muted" style="display:block;margin-top:8px">问题报告是一个压缩包，里面有程序日志、电脑基本情况和设置（API Key 等密钥已去掉），会放在桌面上。可能包含你索引的文件夹路径和出错的文件名，但没有文件内容和搜索记录。发给帮你排查问题的人即可。</small>
     </div></div></div>`;
   $("#diagExport").onclick = async () => {
@@ -1932,7 +1960,7 @@ async function renderUpdate(fresh = false) {
     main = `<div>✅ 已是最新版本 <span class="muted small">（${esc((info.sources || ["GitHub"]).join("、"))} 上最新的是 ${esc(info.latest)}）</span></div>
       <div class="row" style="gap:8px;margin-top:10px"><button class="btn" id="updCheck">再检查一次</button></div>`;
   } else {
-    main = `<div class="row" style="gap:8px"><button class="btn" id="updCheck">检查更新</button></div>`;
+    main = `<div class="row" style="gap:8px"><button class="btn" id="updCheck">${icon("globe", "s")} 检查更新</button></div>`;
   }
   box.innerHTML = `<div class="muted small" style="margin-bottom:8px">当前版本：<b>v${esc(u.current)}</b></div>${main}
     ${u.error ? `<div class="small" style="color:var(--red);margin-top:8px">${esc(u.error)}</div>` : ""}

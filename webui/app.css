@@ -674,6 +674,68 @@ svg.i.red { color: var(--red); } svg.i.green { color: var(--green); }
 /* 窗口隐藏到后台时暂停全部动画，配合 TrySuspendAsync 实现后台 0% GPU/CPU */
 body.paused *, body.paused *::before, body.paused *::after { animation-play-state: paused !important; }
 
+/* ---------- 精致图标交互动效（仅悬停/聚焦触发，空闲 0% CPU/GPU） ---------- */
+svg.i { transform-box: fill-box; transform-origin: center; transition: transform .28s cubic-bezier(.34,1.56,.64,1); }
+svg.i * { transform-box: fill-box; transform-origin: center; transition: transform .28s cubic-bezier(.34,1.56,.64,1), opacity .22s ease; }
+
+/* 1. 地球：悬停时经线平滑持续自转 */
+@keyframes globe-spin { from { transform: translateX(0); } to { transform: translateX(-12px); } }
+:is(a, button, h3, .card-h, .chip, .nav a, .btn, .stat):hover svg.i-globe .p-mer,
+svg.i-globe:hover .p-mer { animation: globe-spin 2.2s linear infinite; }
+
+/* 2. 笔记本/记录：悬停前空白，悬停后内容一条一条依次写出来 */
+svg.i-note .p-l1, svg.i-note .p-l2, svg.i-note .p-l3 {
+  stroke-dasharray: 8; stroke-dashoffset: 8; opacity: 0;
+  transition: stroke-dashoffset .26s ease, opacity .18s ease;
+}
+:is(a, button, h3, .card-h, .chip, .btn, .stat):hover svg.i-note .p-l1,
+svg.i-note:hover .p-l1 { stroke-dashoffset: 0; opacity: 1; transition-delay: 0s; }
+:is(a, button, h3, .card-h, .chip, .btn, .stat):hover svg.i-note .p-l2,
+svg.i-note:hover .p-l2 { stroke-dashoffset: 0; opacity: 1; transition-delay: .12s; }
+:is(a, button, h3, .card-h, .chip, .btn, .stat):hover svg.i-note .p-l3,
+svg.i-note:hover .p-l3 { stroke-dashoffset: 0; opacity: 1; transition-delay: .24s; }
+
+/* 文档：悬停时文字横线轻快重写 */
+@keyframes line-draw { from { stroke-dashoffset: 8; opacity: .2; } to { stroke-dashoffset: 0; opacity: 1; } }
+svg.i-file .p-l1, svg.i-file .p-l2 { stroke-dasharray: 8; stroke-dashoffset: 0; }
+:is(a, button, .item, .btn):hover svg.i-file .p-l1 { animation: line-draw .32s ease both; }
+:is(a, button, .item, .btn):hover svg.i-file .p-l2 { animation: line-draw .32s ease .1s both; }
+
+/* 导航与高频操作图标 */
+:is(a, button, .btn, .chip):hover svg.i-search { transform: translate(.8px, -.8px) rotate(-10deg) scale(1.06); }
+:is(a, button, .btn):hover svg.i-gear { transform: rotate(60deg); }
+:is(a, button, .btn):hover svg.i-refresh { transform: rotate(180deg); }
+:is(a, button, .btn):hover svg.i-plus, :is(a, button, .btn):hover svg.i-x { transform: rotate(90deg); }
+:is(a, button, .btn):hover svg.i-folder { transform: translateY(-1.2px) scale(1.06); }
+:is(a, button, .btn):hover svg.i-basket .p-body { transform: translateY(-1px); }
+:is(a, button, .btn):hover svg.i-basket .p-handle { transform: translateY(-1.5px) rotate(-4deg); }
+:is(a, button, .btn):hover svg.i-layers .p-top { transform: translateY(-1.4px); }
+:is(a, button, .btn):hover svg.i-layers .p-bot { transform: translateY(1.2px); }
+:is(a, button, .btn):hover svg.i-open .p-arrow { transform: translate(1.4px, -1.4px); }
+:is(a, button, .btn):hover svg.i-copy .p-front { transform: translate(1px, -1px); }
+:is(a, button, .btn):hover svg.i-copy .p-back { transform: translate(-.8px, .8px); }
+:is(a, button, .btn):hover svg.i-trash .p-lid { transform: translateY(-1.6px) rotate(-12deg); transform-origin: 4px 7px; }
+:is(a, button, .btn):hover svg.i-down .p-arrow { transform: translateY(1.6px); }
+:is(a, button, .btn):hover svg.i-up .p-arrow { transform: translateY(-1.6px); }
+:is(a, button, .btn):hover svg.i-clock .p-hand { transform: rotate(45deg); transform-origin: 12px 12px; }
+:is(a, button, .btn):hover svg.i-locate .p-pin { transform: scale(1.25); }
+@keyframes eye-blink { 0%, 100% { transform: scaleY(1); } 45% { transform: scaleY(.15); } }
+:is(a, button, .btn):hover svg.i-eye .p-eye { animation: eye-blink .36s ease; }
+@keyframes pen-wiggle { 0%, 100% { transform: rotate(0); } 35% { transform: rotate(-10deg); } 70% { transform: rotate(8deg); } }
+:is(a, button, .btn):hover svg.i-edit .p-pen { animation: pen-wiggle .38s ease; }
+@keyframes spark-pop { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.2); opacity: .75; } }
+:is(a, button, .btn, .stat):hover svg.i-spark .p-star-a { animation: spark-pop .48s ease; }
+:is(a, button, .btn, .stat):hover svg.i-spark .p-star-b { animation: spark-pop .48s ease .14s; }
+:is(a, button, .btn, .stat):hover svg.i-bolt { transform: scale(1.12) rotate(-5deg); }
+:is(a, button, .btn, .stat):hover svg.i-shield { transform: scale(1.08); }
+:is(a, button, .btn, .stat):hover svg.i-check { transform: scale(1.12); }
+
+/* 减少动态效果时禁用全部图标动画 */
+@media (prefers-reduced-motion: reduce) {
+  svg.i, svg.i * { transition: none !important; animation: none !important; }
+  svg.i-note .p-l1, svg.i-note .p-l2, svg.i-note .p-l3 { stroke-dashoffset: 0; opacity: 1; }
+}
+
 /* 系统里关掉了动画效果：不播放进出场动画，只留加载提示 */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: .01ms !important; }
